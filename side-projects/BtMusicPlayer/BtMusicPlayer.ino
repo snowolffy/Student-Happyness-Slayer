@@ -103,7 +103,19 @@ volatile int songBitrate = 0;             // bps จาก MP3 header -> ใช�
 volatile int songSampleRate = 0;
 volatile int songChannels = 0;
 
-MP3DecoderHelix mp3;
+/// MP3DecoderHelix ที่ "เริ่มเพลงใหม่ได้โดยไม่คืน RAM"
+/// เดิมเปลี่ยนเพลงด้วย end()+begin() ซึ่ง free แล้ว malloc ตัวถอดใหม่ทั้งก้อน - พอ BT เปิดแล้ว heap แตกเป็น
+/// ก้อนเล็กๆ (largest block ~19KB) จอง 8708 bytes ไม่ได้ ขึ้น "libhelix - allocateation failed"
+/// ตอนนี้จองครั้งเดียวใน setup() ก่อนเปิด BT แล้วเปลี่ยนเพลงแค่ล้าง buffer ที่ค้าง
+class ReusableMp3Decoder : public MP3DecoderHelix {
+ public:
+  void restartStream() {
+    frame_buffer.reset(); // ทิ้ง MP3 ที่ป้อนค้างไว้ของเพลงเก่า (protected ใน CommonHelix)
+    frame_counter = 0;
+  }
+};
+ReusableMp3Decoder mp3;
+volatile int skipPcmFrames = 0; // ทิ้งเสียง 2 frame แรกหลังเปลี่ยนเพลง - ตัวถอดยังจำข้อมูลเพลงเก่า อาจมีเสียงแปลก
 size_t songPos = 0; // ตำแหน่งในไฟล์ MP3 - ใช้เฉพาะใน decoderTask
 
 // ================================================================
@@ -136,6 +148,10 @@ unsigned long volumeShownUntil = 0;
 /// libhelix เรียกทุกครั้งที่ถอดได้ 1 MP3 frame (mono 1152 / stereo 2304 samples)
 /// รันใน decoderTask - ใส่ลง ring buffer (decoderTask เช็คที่ว่างก่อนป้อนแล้ว จึงไม่ควรล้น)
 void onPcm(MP3FrameInfo& info, short* pcm, size_t len, void* ref) {
+  if (skipPcmFrames > 0) {
+    skipPcmFrames = skipPcmFrames - 1;
+    return;
+  }
   songSampleRate = info.samprate;
   songChannels = info.nChans;
   if (info.bitrate > 0) songBitrate = info.bitrate;
@@ -189,8 +205,8 @@ void decoderTask(void* arg) {
       for (int waited = 0; flushRequested && waited < 300; waited += 2) vTaskDelay(pdMS_TO_TICKS(2));
       flushRequested = false;
       ringTail = ringHead;
-      mp3.end();
-      mp3.begin();
+      mp3.restartStream();
+      skipPcmFrames = 2;
       currentSong = requestedSong;
       songPos = 0;
       framesPlayed = 0;
@@ -492,7 +508,10 @@ void setup() {
     while (true) delay(1000);
   }
   mp3.setDataCallback(onPcm);
-  mp3.begin();
+  if (!mp3.begin()) { // จองครั้งเดียวตรงนี้ ตอน heap ยังโล่ง - ห้ามเรียก begin()/end() อีกที่ไหนเลย
+    Serial.println("จองตัวถอด MP3 ไม่ได้ - RAM ไม่พอ");
+    while (true) delay(1000);
+  }
   printHeap("after decoder");
 
   a2dp.set_ssid_callback(onDeviceFound);
