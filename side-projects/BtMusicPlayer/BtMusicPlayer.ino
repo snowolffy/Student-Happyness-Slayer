@@ -18,9 +18,14 @@
     loop()     (core 1)   : ปุ่ม + วาดจอ + สั่งเปลี่ยนเพลงผ่านตัวแปร request (ไม่แตะ decoder ตรงๆ)
 
   ปุ่มหน้าเล่นเพลง:
-    OK = เล่น/หยุด   < / > = เพลงก่อน/ถัดไป
-    BACK สั้น = เข้าโหมดปรับเสียง (ในโหมดนี้ < / > = เบา/ดัง, BACK หรือ OK = ออก)
-    BACK ค้าง 1 วิ = รีสตาร์ทกลับไปเลือกอุปกรณ์ใหม่
+    OK = เล่น/หยุด   < / > = เพลงก่อน/ถัดไป   BACK สั้น = เมนู
+    BACK ค้าง 1 วิ (ทุกหน้าย่อย) = รีสตาร์ทกลับไปเลือกอุปกรณ์ใหม่
+  เมนู: Song list (เลือกเพลงจากรายการ) / Volume / Mode (Repeat all -> Repeat one -> Shuffle) / Change device
+
+  รองรับเพลง 44100, 22050 และ 11025 Hz (22050/11025 ขยายเป็น 44100 ตอนเล่น) - rate อื่นจอขึ้นเตือน
+
+  partitions.csv ในโฟลเดอร์นี้: ยก flash ที่ Huge APP เว้นไว้เป็น SPIFFS (ไม่ได้ใช้) มาให้โปรแกรม+เพลง
+  app 3MB -> 3.94MB - ดู README เรื่องการตั้ง Partition Scheme
 */
 
 #include <Wire.h>
@@ -142,11 +147,47 @@ int pickCursor = 0;
 int pickScrollTop = 0;
 const int VISIBLE_ROWS = 5;
 unsigned long connectStartedAt = 0;
-bool volumeMode = false;
-unsigned long volumeShownUntil = 0;
 
-/// libhelix เรียกทุกครั้งที่ถอดได้ 1 MP3 frame (mono 1152 / stereo 2304 samples)
-/// รันใน decoderTask - ใส่ลง ring buffer (decoderTask เช็คที่ว่างก่อนป้อนแล้ว จึงไม่ควรล้น)
+// หน้าย่อยภายในหน้าเล่นเพลง
+enum PlayerView { VIEW_NOW, VIEW_MENU, VIEW_SONGS, VIEW_VOLUME };
+PlayerView view = VIEW_NOW;
+int menuCursor = 0;
+int songCursor = 0;
+int songScrollTop = 0;
+
+enum PlayMode { MODE_ALL, MODE_ONE, MODE_SHUFFLE };
+PlayMode playMode = MODE_ALL;
+const char* PLAY_MODE_NAMES[] = {"Repeat all", "Repeat one", "Shuffle"};
+
+// ประวัติเพลงที่เล่นไปแล้ว - ใช้ตอนกด < ในโหมดสุ่ม ให้ย้อนกลับไปเพลงที่ฟังเมื่อกี้ได้จริง
+const int HISTORY_MAX = 16;
+int history[HISTORY_MAX];
+int historyLen = 0;
+
+// ค่าตัวอย่างล่าสุดของเพลงก่อนหน้า (ต่อ channel) - ใช้ลากเส้นตอนขยาย 22050 -> 44100 ให้เสียงต่อเนื่อง
+int16_t prevL = 0, prevR = 0;
+
+/// รอจน ring มีที่ว่าง 1 ช่อง - คืน false ถ้าถูกสั่งเปลี่ยนเพลงระหว่างรอ (ทิ้งเสียงที่เหลือของเพลงเก่าได้เลย)
+/// รันใน decoderTask จึง block ได้ (ไม่ใช่ BT task) - ถ้าหยุดเพลงอยู่ จะรอจนกดเล่นต่อหรือเปลี่ยนเพลง
+bool waitRingSpace() {
+  while (ringFree() == 0) {
+    if (songRequestPending) return false;
+    vTaskDelay(pdMS_TO_TICKS(2));
+  }
+  return true;
+}
+
+void pushFrame(int16_t l, int16_t r) {
+  Frame& f = ring[ringHead % RING_FRAMES];
+  f.channel1 = l;
+  f.channel2 = r;
+  ringHead = ringHead + 1;
+}
+
+/// libhelix เรียกทุกครั้งที่ถอดได้ 1 MP3 frame (เช่น mono 1152 samples ที่ 44.1kHz, 576 ที่ 22.05kHz)
+/// รันใน decoderTask - ใส่ลง ring buffer
+/// A2DP รับแค่ 44100 Hz - ถ้าเพลงเป็น 22050 (x2) หรือ 11025 (x4) จะขยายด้วยการลากเส้นตรงระหว่างตัวอย่าง
+/// (linear interpolation) ส่วน rate อื่นที่หารไม่ลงตัว (48000/32000/24000/...) เล่นแบบเดิม + จอขึ้นเตือน
 void onPcm(MP3FrameInfo& info, short* pcm, size_t len, void* ref) {
   if (skipPcmFrames > 0) {
     skipPcmFrames = skipPcmFrames - 1;
@@ -156,18 +197,24 @@ void onPcm(MP3FrameInfo& info, short* pcm, size_t len, void* ref) {
   songChannels = info.nChans;
   if (info.bitrate > 0) songBitrate = info.bitrate;
   int ch = info.nChans > 0 ? info.nChans : 1;
+  int factor = 1;
+  if (info.samprate > 0 && info.samprate < 44100 && 44100 % info.samprate == 0) factor = 44100 / info.samprate;
+
   size_t frames = len / ch;
   for (size_t i = 0; i < frames; i++) {
-    if (ringFree() == 0) break; // กันพลาด - ทิ้งส่วนเกินดีกว่าเขียนทับ
-    Frame& f = ring[ringHead % RING_FRAMES];
-    if (ch == 1) {
-      f.channel1 = pcm[i];
-      f.channel2 = pcm[i];
-    } else {
-      f.channel1 = pcm[i * 2];
-      f.channel2 = pcm[i * 2 + 1];
+    int16_t l = (ch == 1) ? pcm[i] : pcm[i * 2];
+    int16_t r = (ch == 1) ? pcm[i] : pcm[i * 2 + 1];
+    for (int k = 1; k <= factor; k++) {
+      if (!waitRingSpace()) return;
+      if (k == factor) {
+        pushFrame(l, r);
+      } else {
+        pushFrame((int16_t)(prevL + (int32_t)(l - prevL) * k / factor),
+                  (int16_t)(prevR + (int32_t)(r - prevR) * k / factor));
+      }
     }
-    ringHead = ringHead + 1;
+    prevL = l;
+    prevR = r;
   }
 }
 
@@ -195,8 +242,10 @@ int32_t getFrames(Frame* frame, int32_t frameCount) {
 
 /// task ถอด MP3 - วิ่งตลอดเวลา ป้อนข้อมูลเมื่อ ring มีที่ว่างพอ
 void decoderTask(void* arg) {
-  const size_t CHUNK = 256;          // 256 bytes ที่ 64kbps = ~32ms เสียง
-  const uint32_t NEED_FREE = 1152 * 3; // เผื่อ 1 ก้อนถอดได้ถึง ~2-3 MP3 frame
+  // ป้อนทีละ 128 bytes เมื่อ ring ว่างพอ - ถ้าถอดออกมาเกินที่ว่าง onPcm จะรอเอง ไม่ทิ้งเสียง
+  // (เพลง bitrate ต่ำ 1 ก้อนมีได้หลาย MP3 frame และ 22050 Hz ขยายเป็น 2 เท่า - เดิมทิ้งส่วนเกินจะเสียงขาด)
+  const size_t CHUNK = 128;
+  const uint32_t NEED_FREE = 2304 * 2;
   while (true) {
     if (songRequestPending) {
       // เปลี่ยนเพลง: ขอให้ฝั่ง A2DP ทิ้งของค้าง แล้วรอจนทิ้งเสร็จ (ถ้ายังไม่ต่อหูฟัง ทิ้งเองเลย)
@@ -207,6 +256,7 @@ void decoderTask(void* arg) {
       ringTail = ringHead;
       mp3.restartStream();
       skipPcmFrames = 2;
+      prevL = prevR = 0;
       currentSong = requestedSong;
       songPos = 0;
       framesPlayed = 0;
@@ -267,6 +317,47 @@ void playSong(int index) {
   requestedSong = (index % SONG_COUNT + SONG_COUNT) % SONG_COUNT;
   songRequestPending = true;
   paused = false;
+}
+
+/// เพลงที่กำลังเล่น "หรือกำลังจะเล่น" - กดข้ามเพลงรัวๆ ก่อน decoder เปลี่ยนเสร็จจะได้ไม่นับซ้ำจากเพลงเดิม
+int activeSong() {
+  return songRequestPending ? requestedSong : currentSong;
+}
+
+void pushHistory(int song) {
+  if (historyLen == HISTORY_MAX) {
+    memmove(history, history + 1, (HISTORY_MAX - 1) * sizeof(int));
+    historyLen = HISTORY_MAX - 1;
+  }
+  history[historyLen++] = song;
+}
+
+/// manual = ผู้ใช้กด > เอง (โหมด Repeat one จะยังข้ามไปเพลงถัดไป), false = เพลงจบเอง
+void playNext(bool manual) {
+  int cur = activeSong();
+  int next;
+  if (SONG_COUNT == 1) {
+    next = 0;
+  } else if (playMode == MODE_SHUFFLE) {
+    do { next = random(SONG_COUNT); } while (next == cur);
+  } else if (playMode == MODE_ONE && !manual) {
+    next = cur;
+  } else {
+    next = cur + 1;
+  }
+  if (next != cur) pushHistory(cur);
+  playSong(next);
+}
+
+void playPrev() {
+  // เล่นเกิน 3 วิแล้ว = กลับไปต้นเพลงเดิม (เหมือนเครื่องเล่นทั่วไป)
+  if (!songRequestPending && framesPlayed > 44100 * 3) {
+    playSong(currentSong);
+  } else if (playMode == MODE_SHUFFLE && historyLen > 0) {
+    playSong(history[--historyLen]);
+  } else {
+    playSong(activeSong() - 1);
+  }
 }
 
 // ================================================================
@@ -353,22 +444,45 @@ void drawPlayIcon(int x, int y) {
   }
 }
 
-void drawPlayerScreen() {
+/// แถวเลือกในรายการ - แถวที่เลือกเป็นแถบขาวตัวดำ
+void drawListRow(int row, bool selected) {
+  int y = 13 + row * 10;
+  if (selected) {
+    display.fillRect(0, y - 1, 128, 10, SSD1306_WHITE);
+    display.setTextColor(SSD1306_BLACK);
+  } else {
+    display.setTextColor(SSD1306_WHITE);
+  }
+  display.setCursor(2, y);
+}
+
+void drawHeader(const char* title) {
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0, 0);
+  display.print(title);
+  display.drawFastHLine(0, 10, 128, SSD1306_WHITE);
+}
+
+void drawNowPlaying() {
   int song = currentSong;
 
-  // บรรทัดบน: เลขเพลง + ชื่ออุปกรณ์
+  // บรรทัดบน: เลขเพลง + โหมด + ชื่ออุปกรณ์
   display.setCursor(0, 0);
   display.printf("%d/%d", song + 1, SONG_COUNT);
-  display.setCursor(36, 0);
-  printClipped(chosenName, 15);
+  if (playMode == MODE_ONE) display.print(" [1]");
+  if (playMode == MODE_SHUFFLE) display.print(" [S]");
+  int16_t x = display.getCursorX() + 6;
+  if (x < 116) {
+    display.setCursor(x, 0);
+    printClipped(chosenName, (128 - x) / 6);
+  }
   display.drawFastHLine(0, 10, 128, SSD1306_WHITE);
 
-  // ชื่อเพลง (ตัวใหญ่ถ้าสั้น, เลื่อนถ้ายาว)
   display.setCursor(0, 15);
   printMarquee(SONGS[song].title, 21);
 
   // เวลา + แถบความคืบหน้า
-  uint32_t elapsed = framesPlayed / 44100;
+  uint32_t elapsed = framesPlayed / 44100; // เฟรมขาออก 44100 เสมอ (เพลง 22050 ถูกขยายแล้ว) จึงนับถูกทุก rate
   uint32_t total = 0;
   int br = songBitrate;
   if (br > 0) total = (uint32_t)((uint64_t)SONGS[song].length * 8 / br);
@@ -383,17 +497,64 @@ void drawPlayerScreen() {
   display.print(" / ");
   if (total > 0) printTime(total); else display.print("--:--");
 
-  // แจ้งเตือนถ้า sample rate ไม่ใช่ 44.1kHz (A2DP ต้องการ 44.1k - เพลงจะเร็ว/ช้าผิด)
+  // เตือนเฉพาะ rate ที่ขยายเป็น 44100 ไม่ได้ (เพลงจะเร็ว/ช้าผิด) - 44100/22050/11025 เล่นถูกต้อง
   int sr = songSampleRate;
   display.setCursor(0, 56);
-  if (sr != 0 && sr != 44100) {
-    display.printf("! %dHz need 44100", sr);
-  } else if (volumeMode || millis() < volumeShownUntil) {
-    display.print(volumeMode ? "VOL < > " : "VOL     ");
-    display.drawRect(48, 56, 80, 7, SSD1306_WHITE);
-    display.fillRect(50, 58, volumePercent * 76 / 100, 3, SSD1306_WHITE);
+  if (sr != 0 && 44100 % sr != 0) {
+    display.printf("! %dHz unsupported", sr);
   } else {
-    display.print("BACK: vol  hold: dev");
+    display.print("BACK: menu");
+  }
+}
+
+const int MENU_COUNT = 4;
+
+void drawMenu() {
+  drawHeader("Menu");
+  char modeLine[24];
+  snprintf(modeLine, sizeof(modeLine), "Mode: %s", PLAY_MODE_NAMES[playMode]);
+  const char* items[MENU_COUNT] = {"Song list", "Volume", modeLine, "Change device"};
+  for (int i = 0; i < MENU_COUNT; i++) {
+    drawListRow(i, i == menuCursor);
+    display.print(items[i]);
+  }
+  display.setTextColor(SSD1306_WHITE);
+}
+
+void drawSongList() {
+  char title[24];
+  snprintf(title, sizeof(title), "Songs (%d)", SONG_COUNT);
+  drawHeader(title);
+  for (int row = 0; row < VISIBLE_ROWS; row++) {
+    int i = songScrollTop + row;
+    if (i >= SONG_COUNT) break;
+    bool selected = (i == songCursor);
+    drawListRow(row, selected);
+    display.print(i == currentSong ? '>' : ' '); // > = เพลงที่กำลังเล่น
+    if (selected) printMarquee(SONGS[i].title, 20);
+    else printClipped(SONGS[i].title, 20);
+  }
+  display.setTextColor(SSD1306_WHITE);
+}
+
+void drawVolume() {
+  drawHeader("Volume");
+  display.setTextSize(2);
+  display.setCursor(40, 18);
+  display.printf("%d%%", (int)volumePercent);
+  display.setTextSize(1);
+  display.drawRect(0, 40, 128, 10, SSD1306_WHITE);
+  display.fillRect(2, 42, volumePercent * 124 / 100, 6, SSD1306_WHITE);
+  display.setCursor(0, 56);
+  display.print("< >  OK/BACK: done");
+}
+
+void drawPlayerScreen() {
+  switch (view) {
+    case VIEW_NOW: drawNowPlaying(); break;
+    case VIEW_MENU: drawMenu(); break;
+    case VIEW_SONGS: drawSongList(); break;
+    case VIEW_VOLUME: drawVolume(); break;
   }
 }
 
@@ -453,29 +614,61 @@ void restartToPick() {
   ESP.restart(); // ทางที่ชัวร์สุด - library ไม่การันตีว่าจะ scan ต่อเองหลัง disconnect
 }
 
+void openSongList() {
+  songCursor = currentSong;
+  if (songCursor < songScrollTop || songCursor >= songScrollTop + VISIBLE_ROWS) {
+    songScrollTop = max(0, songCursor - VISIBLE_ROWS / 2);
+  }
+  view = VIEW_SONGS;
+}
+
 void handlePlayer() {
   if (btnBack.evLong) restartToPick();
 
-  if (volumeMode) {
-    if (btnNext.evPress) volumePercent = min(100, volumePercent + 10);
-    if (btnPrev.evPress) volumePercent = max(0, volumePercent - 10);
-    if (btnBack.evShort || btnOk.evPress) {
-      volumeMode = false;
-      volumeShownUntil = millis() + 1500;
-    }
-    return;
-  }
+  // จบเพลง -> เพลงถัดไปตามโหมด (ทำงานแม้เปิดเมนูอยู่)
+  if (songFinished && !songRequestPending) playNext(false);
 
-  if (btnOk.evPress) paused = !paused;
-  if (btnNext.evPress) playSong(currentSong + 1);
-  if (btnPrev.evPress) {
-    // เล่นเกิน 3 วิแล้ว = กลับไปต้นเพลงเดิม (เหมือนเครื่องเล่นทั่วไป), ไม่งั้นไปเพลงก่อนหน้า
-    if (framesPlayed > 44100 * 3) playSong(currentSong);
-    else playSong(currentSong - 1);
-  }
-  if (btnBack.evShort) volumeMode = true;
+  switch (view) {
+    case VIEW_NOW:
+      if (btnOk.evPress) paused = !paused;
+      if (btnNext.evPress) playNext(true);
+      if (btnPrev.evPress) playPrev();
+      if (btnBack.evShort) { menuCursor = 0; view = VIEW_MENU; }
+      break;
 
-  if (songFinished && !songRequestPending) playSong(currentSong + 1); // จบเพลง -> เพลงถัดไป (วนลูป)
+    case VIEW_MENU:
+      if (btnNext.evPress) menuCursor = (menuCursor + 1) % MENU_COUNT;
+      if (btnPrev.evPress) menuCursor = (menuCursor - 1 + MENU_COUNT) % MENU_COUNT;
+      if (btnBack.evShort) view = VIEW_NOW;
+      if (btnOk.evPress) {
+        switch (menuCursor) {
+          case 0: openSongList(); break;
+          case 1: view = VIEW_VOLUME; break;
+          case 2: playMode = (PlayMode)((playMode + 1) % 3); historyLen = 0; break; // กดซ้ำวนโหมด
+          case 3: restartToPick(); break;
+        }
+      }
+      break;
+
+    case VIEW_SONGS:
+      if (btnNext.evPress) songCursor = (songCursor + 1) % SONG_COUNT;
+      if (btnPrev.evPress) songCursor = (songCursor - 1 + SONG_COUNT) % SONG_COUNT;
+      if (songCursor < songScrollTop) songScrollTop = songCursor;
+      if (songCursor >= songScrollTop + VISIBLE_ROWS) songScrollTop = songCursor - VISIBLE_ROWS + 1;
+      if (btnOk.evPress) {
+        if (songCursor != activeSong()) pushHistory(activeSong());
+        playSong(songCursor);
+        view = VIEW_NOW;
+      }
+      if (btnBack.evShort) view = VIEW_MENU;
+      break;
+
+    case VIEW_VOLUME:
+      if (btnNext.evPress) volumePercent = min(100, volumePercent + 5);
+      if (btnPrev.evPress) volumePercent = max(0, volumePercent - 5);
+      if (btnOk.evPress || btnBack.evShort) view = VIEW_NOW;
+      break;
+  }
 }
 
 // ================================================================
@@ -541,6 +734,8 @@ void loop() {
     case SCREEN_CONNECTING:
       if (connected) {
         screen = SCREEN_PLAYER;
+        view = VIEW_NOW;
+        historyLen = 0;
         playSong(0);
         Serial.println("CONNECTED - เริ่มเล่นเพลงแรก");
         printHeap("connected");

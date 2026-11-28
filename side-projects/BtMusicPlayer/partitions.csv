@@ -1,0 +1,6 @@
+# Name,   Type, SubType, Offset,   Size
+# flash 4MB: เหมือน Huge APP แต่ตัด spiffs (0xE0000) + coredump (0x10000) ออกแล้วยกให้ app0
+# nvs เก็บไว้ที่เดิม (Bluetooth ใช้จำการ pair, Preferences ของ RemoteLockKnob ก็อยู่ตรงนี้)
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x3F0000,

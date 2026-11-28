@@ -4,6 +4,7 @@
 ใช้: python song2h.py เพลง.mp3 song1            -> ได้ song1.h (MP3 64kbps mono 44.1kHz)
      python song2h.py เพลง.mp3 song1 --kbps 96  -> คุณภาพดีขึ้น ไฟล์ใหญ่ขึ้น
      python song2h.py เพลง.mp3 song1 --start 30 --seconds 60   -> ตัดช่วงวินาทีที่ 30-90
+     python song2h.py เพลง.mp3 song1 --rate 22050 --kbps 32     -> ไฟล์เล็กลง ใส่ได้หลายเพลงขึ้น
 """
 import argparse
 import os
@@ -26,6 +27,8 @@ def main():
     p.add_argument("input")
     p.add_argument("name", help="ชื่อตัวแปร C เช่น song1 (ภาษาอังกฤษ ไม่มีช่องว่าง)")
     p.add_argument("--kbps", type=int, default=64)
+    p.add_argument("--rate", type=int, default=44100, choices=[44100, 22050, 11025],
+                   help="BtMusicPlayer รองรับ 3 ค่านี้ (22050/11025 ขยายเป็น 44100 ตอนเล่น)")
     p.add_argument("--stereo", action="store_true")
     p.add_argument("--start", type=float, default=0)
     p.add_argument("--seconds", type=float, default=0, help="0 = ทั้งเพลง")
@@ -39,7 +42,7 @@ def main():
         if a.seconds > 0:
             cmd += ["-t", str(a.seconds)]
         cmd += ["-vn", "-map_metadata", "-1", "-id3v2_version", "0", "-write_xing", "0",
-                "-ar", "44100", "-ac", "2" if a.stereo else "1",
+                "-ar", str(a.rate), "-ac", "2" if a.stereo else "1",
                 "-codec:a", "libmp3lame", "-b:a", f"{a.kbps}k", out_mp3]
         subprocess.run(cmd, check=True)
         data = open(out_mp3, "rb").read()

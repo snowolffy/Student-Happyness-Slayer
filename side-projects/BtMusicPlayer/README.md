@@ -9,28 +9,45 @@
    - [ESP32-A2DP](https://github.com/pschatzmann/ESP32-A2DP)
    - [arduino-libhelix](https://github.com/pschatzmann/arduino-libhelix)
 2. Library Manager: **Adafruit SSD1306** (กด Install All ให้ลง Adafruit GFX/BusIO ด้วย)
-3. Tools → Partition Scheme → **Huge APP (3MB No OTA/1MB SPIFFS)**
+3. Tools → Partition Scheme → **Custom**
+   - ESP32 core จะใช้ `partitions.csv` ในโฟลเดอร์นี้เอง (app 3.94MB แทน 3MB ของ Huge APP)
+   - ต้องเลือก Custom เพราะ IDE เช็คขนาดโปรแกรมจากเมนู ถ้าเลือก Huge APP จะยังติดเพดาน 3MB
+   - ตรวจว่าได้ผล: Serial ตอนบูตต้องขึ้น `free for sketch: 4128768`
+   - ถ้าเมนูไม่มี Custom: ใช้ Huge APP ได้ แต่ที่ใส่เพลงจะน้อยลง ~960KB
 
 ## ปุ่ม
 
-| หน้า | `<` / `>` | OK | BACK |
+| หน้า | `<` / `>` | OK | BACK สั้น |
 |---|---|---|---|
 | เลือกอุปกรณ์ | เลื่อน | ต่อ | – |
 | กำลังต่อ | – | – | ยกเลิก |
-| เล่นเพลง | เพลงก่อน/ถัดไป (`<` หลังเล่นเกิน 3 วิ = กลับต้นเพลง) | เล่น/หยุด | สั้น = ปรับเสียง, ค้าง 1 วิ = เลือกอุปกรณ์ใหม่ |
-| ปรับเสียง | เบา/ดัง | ออก | ออก |
+| เล่นเพลง | เพลงก่อน/ถัดไป (`<` หลังเล่นเกิน 3 วิ = กลับต้นเพลง) | เล่น/หยุด | เมนู |
+| เมนู | เลื่อน | เลือก | กลับหน้าเล่นเพลง |
+| รายชื่อเพลง | เลื่อน | เล่นเพลงนั้น | กลับเมนู |
+| ปรับเสียง | เบา/ดัง (ทีละ 5%) | เสร็จ | เสร็จ |
 
-เพลงจบแล้วเล่นเพลงถัดไปเอง วนกลับเพลงแรกเมื่อจบเพลงสุดท้าย
+**BACK ค้าง 1 วิ** ในหน้าเล่นเพลง/เมนูทุกหน้า = รีสตาร์ทไปเลือกอุปกรณ์ใหม่ (หรือเลือก Change device ในเมนู)
+
+เมนูมี: Song list, Volume, Mode (กด OK วน **Repeat all → Repeat one → Shuffle**), Change device
+บนจอหน้าเล่นเพลงจะขึ้น `[1]` = Repeat one, `[S]` = Shuffle · โหมดสุ่มกด `<` ย้อนไปเพลงที่ฟังเมื่อกี้ได้ (จำ 16 เพลงล่าสุด)
 
 ## เพิ่มเพลง
 
-เพลงต้องเป็น **MP3 44100 Hz** (แนะนำ mono 64 kbps ≈ 480KB/นาที) ดูวิธีใน `songs.h`
+เพลงต้องเป็น MP3 **44100, 22050 หรือ 11025 Hz** (22050/11025 บอร์ดขยายเป็น 44100 เองตอนเล่น) ดูวิธีใน `songs.h`
 
-- เว็บ: แปลงที่ online-audio-converter.com (64 kbps, 44100 Hz, mono) แล้วทำ .h ที่
-  https://notisrac.github.io/FileToCArray/ (Treat as binary, uint8_t, const)
-- เครื่องที่มี ffmpeg: `python tools/song2h.py เพลง.mp3 song1` (ตัด ID3/รูปปกออกให้ ประหยัดที่)
+| ตั้งค่า | ~ขนาดต่อนาที | หมายเหตุ |
+|---|---|---|
+| 44100 Hz / 64 kbps mono | 480KB | คุณภาพดี |
+| 44100 Hz / 48 kbps mono | 360KB | ยังดี |
+| 22050 Hz / 32 kbps mono | 240KB | เสียงแหลมหายบ้าง ดีกว่า 44100/32 |
+| 22050 Hz / 24 kbps mono | 180KB | ทึบขึ้น ยังฟังเป็นเพลงได้ |
 
-`demo_jingle.h` เป็นทำนองทดสอบ 6 วินาทีที่สร้างขึ้นเอง ลบออกได้เมื่อมีเพลงจริงแล้ว
+- เว็บ: แปลงที่ online-audio-converter.com แล้วทำ .h ที่
+  https://notisrac.github.io/FileToCArray/ (Treat as binary, uint8_t/byte, const)
+- เครื่องที่มี ffmpeg: `python tools/song2h.py เพลง.mp3 song1 --rate 22050 --kbps 32` (ตัด ID3/รูปปกออกให้)
+
+ไฟล์ `song<เลข>.h` ถูก gitignore ไว้ (เพลงจริงใหญ่และอาจมีลิขสิทธิ์) · `demo_jingle.h` (44.1k) กับ
+`demo_jingle_22k.h` (22.05k) เป็นทำนองทดสอบที่สร้างขึ้นเอง ลบออกได้เมื่อไม่ต้องการ
 
 ## สถานะ (2026-11-28)
 
