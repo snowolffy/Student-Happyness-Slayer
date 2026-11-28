@@ -244,8 +244,10 @@ int32_t getFrames(Frame* frame, int32_t frameCount) {
 void decoderTask(void* arg) {
   // ป้อนทีละ 128 bytes เมื่อ ring ว่างพอ - ถ้าถอดออกมาเกินที่ว่าง onPcm จะรอเอง ไม่ทิ้งเสียง
   // (เพลง bitrate ต่ำ 1 ก้อนมีได้หลาย MP3 frame และ 22050 Hz ขยายเป็น 2 เท่า - เดิมทิ้งส่วนเกินจะเสียงขาด)
+  // NEED_FREE ต่ำได้เพราะ onPcm รอที่ว่างเองแล้ว - เดิมตั้ง 4608 ทำให้ ring ค้างที่ ~4600/8192 (~100ms)
+  // ตั้งต่ำ ring จะเต็มเกือบตลอด (~180ms) กันสะดุดได้ดีกว่า (ผลทดสอบจริง 2026-11-28)
   const size_t CHUNK = 128;
-  const uint32_t NEED_FREE = 2304 * 2;
+  const uint32_t NEED_FREE = 1024;
   while (true) {
     if (songRequestPending) {
       // เปลี่ยนเพลง: ขอให้ฝั่ง A2DP ทิ้งของค้าง แล้วรอจนทิ้งเสร็จ (ถ้ายังไม่ต่อหูฟัง ทิ้งเองเลย)
