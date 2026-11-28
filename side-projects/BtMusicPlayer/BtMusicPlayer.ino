@@ -18,7 +18,7 @@
     loop()     (core 1)   : ปุ่ม + วาดจอ + สั่งเปลี่ยนเพลงผ่านตัวแปร request (ไม่แตะ decoder ตรงๆ)
 
   ปุ่มหน้าเล่นเพลง:
-    OK = เล่น/หยุด   < / > = เพลงก่อน/ถัดไป   BACK สั้น = เมนู
+    OK = เล่น/หยุด   < / > กดสั้น = เพลงก่อน/ถัดไป, กดค้าง = กรอถอยหลัง/ไปข้างหน้า   BACK สั้น = เมนู
     BACK ค้าง 1 วิ (ทุกหน้าย่อย) = รีสตาร์ทกลับไปเลือกอุปกรณ์ใหม่
   เมนู: Song list (เลือกเพลงจากรายการ) / Volume / Mode (Repeat all -> Repeat one -> Shuffle) / Change device
 
@@ -107,6 +107,13 @@ volatile uint32_t framesPlayed = 0;       // เฟรมที่เล่น�
 volatile int songBitrate = 0;             // bps จาก MP3 header -> ใช้ประมาณความยาวเพลง
 volatile int songSampleRate = 0;
 volatile int songChannels = 0;
+volatile int seekRequestSec = -1;          // loop() ตั้ง -> decoderTask กระโดดไปวินาทีนั้น (-1 = ไม่มีคำขอ)
+
+// สถานะตอนกดค้าง < / > เพื่อกรอ (ใช้ใน loop เท่านั้น) - กรอจริงตอนปล่อยปุ่ม จะได้ไม่ล้าง buffer รัวๆ
+bool seeking = false;
+int seekTargetSec = 0;
+unsigned long seekStartedAt = 0;
+unsigned long lastSeekStep = 0;
 
 /// MP3DecoderHelix ที่ "เริ่มเพลงใหม่ได้โดยไม่คืน RAM"
 /// เดิมเปลี่ยนเพลงด้วย end()+begin() ซึ่ง free แล้ว malloc ตัวถอดใหม่ทั้งก้อน - พอ BT เปิดแล้ว heap แตกเป็น
@@ -171,7 +178,7 @@ int16_t prevL = 0, prevR = 0;
 /// รันใน decoderTask จึง block ได้ (ไม่ใช่ BT task) - ถ้าหยุดเพลงอยู่ จะรอจนกดเล่นต่อหรือเปลี่ยนเพลง
 bool waitRingSpace() {
   while (ringFree() == 0) {
-    if (songRequestPending) return false;
+    if (songRequestPending || seekRequestSec >= 0) return false;
     vTaskDelay(pdMS_TO_TICKS(2));
   }
   return true;
@@ -241,6 +248,15 @@ int32_t getFrames(Frame* frame, int32_t frameCount) {
 }
 
 /// task ถอด MP3 - วิ่งตลอดเวลา ป้อนข้อมูลเมื่อ ring มีที่ว่างพอ
+/// ขอให้ฝั่ง A2DP ทิ้งเสียงที่ค้างใน ring แล้วรอจนทิ้งเสร็จ (ถ้ายังไม่ต่อหูฟัง ทิ้งเองเลย)
+/// รอไม่เกิน 300ms - ถ้าหูฟังหลุดกลางทาง callback จะไม่ถูกเรียกอีก ห้ามรอค้างตลอดไป
+void flushRing() {
+  flushRequested = a2dp.is_connected();
+  for (int waited = 0; flushRequested && waited < 300; waited += 2) vTaskDelay(pdMS_TO_TICKS(2));
+  flushRequested = false;
+  ringTail = ringHead;
+}
+
 void decoderTask(void* arg) {
   // ป้อนทีละ 128 bytes เมื่อ ring ว่างพอ - ถ้าถอดออกมาเกินที่ว่าง onPcm จะรอเอง ไม่ทิ้งเสียง
   // (เพลง bitrate ต่ำ 1 ก้อนมีได้หลาย MP3 frame และ 22050 Hz ขยายเป็น 2 เท่า - เดิมทิ้งส่วนเกินจะเสียงขาด)
@@ -250,12 +266,8 @@ void decoderTask(void* arg) {
   const uint32_t NEED_FREE = 1024;
   while (true) {
     if (songRequestPending) {
-      // เปลี่ยนเพลง: ขอให้ฝั่ง A2DP ทิ้งของค้าง แล้วรอจนทิ้งเสร็จ (ถ้ายังไม่ต่อหูฟัง ทิ้งเองเลย)
-      // รอไม่เกิน 300ms - ถ้าหูฟังหลุดกลางทาง callback จะไม่ถูกเรียกอีก ห้ามรอค้างตลอดไป
-      flushRequested = a2dp.is_connected();
-      for (int waited = 0; flushRequested && waited < 300; waited += 2) vTaskDelay(pdMS_TO_TICKS(2));
-      flushRequested = false;
-      ringTail = ringHead;
+      flushRing();
+      seekRequestSec = -1; // คำขอกรอของเพลงเก่าไม่เกี่ยวแล้ว
       mp3.restartStream();
       skipPcmFrames = 2;
       prevL = prevR = 0;
@@ -265,6 +277,24 @@ void decoderTask(void* arg) {
       songBitrate = 0;
       songFinished = false;
       songRequestPending = false;
+    }
+
+    if (seekRequestSec >= 0) {
+      // กรอ: MP3 ของเราเป็น CBR (bitrate คงที่) ตำแหน่ง byte = วินาที x bitrate / 8 แล้วให้ libhelix หา
+      // จุดเริ่ม frame (sync word) ถัดไปเอง - คลาดเคลื่อนไม่เกิน 1 frame (~26ms) + ID3 header ต้นไฟล์
+      int sec = seekRequestSec;
+      int br = songBitrate;
+      flushRing();
+      mp3.restartStream();
+      skipPcmFrames = 1;
+      prevL = prevR = 0;
+      size_t len = SONGS[currentSong].length;
+      size_t pos = (br > 0) ? (size_t)((uint64_t)sec * br / 8) : 0;
+      if (pos >= len) pos = len - 1;
+      songPos = pos;
+      framesPlayed = (uint32_t)sec * 44100;
+      songFinished = false;
+      seekRequestSec = -1;
     }
 
     const Song& s = SONGS[currentSong];
@@ -485,6 +515,7 @@ void drawNowPlaying() {
 
   // เวลา + แถบความคืบหน้า
   uint32_t elapsed = framesPlayed / 44100; // เฟรมขาออก 44100 เสมอ (เพลง 22050 ถูกขยายแล้ว) จึงนับถูกทุก rate
+  if (seeking) elapsed = seekTargetSec;
   uint32_t total = 0;
   int br = songBitrate;
   if (br > 0) total = (uint32_t)((uint64_t)SONGS[song].length * 8 / br);
@@ -493,7 +524,17 @@ void drawNowPlaying() {
   display.drawRect(0, 30, 128, 6, SSD1306_WHITE);
   display.fillRect(2, 32, barW, 2, SSD1306_WHITE);
 
-  drawPlayIcon(0, 41);
+  if (seeking) {
+    // ไอคอนกรอ << หรือ >> แทนปุ่มเล่น
+    bool fwd = btnNext.down;
+    for (int k = 0; k < 2; k++) {
+      int x = k * 5;
+      if (fwd) display.fillTriangle(x, 41, x, 48, x + 4, 44, SSD1306_WHITE);
+      else display.fillTriangle(x + 4, 41, x + 4, 48, x, 44, SSD1306_WHITE);
+    }
+  } else {
+    drawPlayIcon(0, 41);
+  }
   display.setCursor(14, 41);
   printTime(elapsed);
   display.print(" / ");
@@ -616,6 +657,44 @@ void restartToPick() {
   ESP.restart(); // ทางที่ชัวร์สุด - library ไม่การันตีว่าจะ scan ต่อเองหลัง disconnect
 }
 
+/// ความยาวเพลงปัจจุบัน (วินาที) จาก bitrate - 0 = ยังไม่รู้ (ยังไม่ได้ถอด frame แรก)
+uint32_t currentSongSeconds() {
+  int br = songBitrate;
+  if (br <= 0 || songRequestPending) return 0;
+  return (uint32_t)((uint64_t)SONGS[currentSong].length * 8 / br);
+}
+
+/// < / > ในหน้าเล่นเพลง: กดสั้น (ปล่อยก่อน 0.4 วิ) = เพลงก่อน/ถัดไป, กดค้าง = กรอ
+/// ค้างแรกๆ กรอ 1 วิ ทุก 0.1 วิ (เร็ว 10 เท่า), ค้างเกิน 2 วิ เร่งเป็น 5 วิ ทุก 0.1 วิ (เร็ว 50 เท่า)
+/// ระหว่างค้างจอโชว์เวลาเป้าหมาย - กระโดดจริงตอนปล่อยปุ่ม
+void handleSeekButtons() {
+  if (btnNext.evShort) playNext(true);
+  if (btnPrev.evShort) playPrev();
+
+  bool holdNext = btnNext.down && btnNext.longFired;
+  bool holdPrev = btnPrev.down && btnPrev.longFired;
+  uint32_t total = currentSongSeconds();
+
+  if ((holdNext || holdPrev) && total > 0) {
+    if (!seeking) {
+      seeking = true;
+      seekTargetSec = framesPlayed / 44100;
+      seekStartedAt = millis();
+      lastSeekStep = 0;
+    }
+    if (millis() - lastSeekStep >= 100) {
+      lastSeekStep = millis();
+      int step = (millis() - seekStartedAt > 2000) ? 5 : 1;
+      seekTargetSec += holdNext ? step : -step;
+      if (seekTargetSec < 0) seekTargetSec = 0;
+      if (seekTargetSec > (int)total - 1) seekTargetSec = (int)total - 1;
+    }
+  } else if (seeking) {
+    seeking = false; // ปล่อยปุ่มแล้ว -> กระโดดจริง
+    seekRequestSec = seekTargetSec;
+  }
+}
+
 void openSongList() {
   songCursor = currentSong;
   if (songCursor < songScrollTop || songCursor >= songScrollTop + VISIBLE_ROWS) {
@@ -633,8 +712,7 @@ void handlePlayer() {
   switch (view) {
     case VIEW_NOW:
       if (btnOk.evPress) paused = !paused;
-      if (btnNext.evPress) playNext(true);
-      if (btnPrev.evPress) playPrev();
+      handleSeekButtons();
       if (btnBack.evShort) { menuCursor = 0; view = VIEW_MENU; }
       break;
 
@@ -723,8 +801,8 @@ void loop() {
   static unsigned long lastDraw = 0;
   static unsigned long lastReport = 0;
 
-  btnPrev.update(1000);
-  btnNext.update(1000);
+  btnPrev.update(400); // กดค้าง 0.4 วิ = เริ่มกรอ
+  btnNext.update(400);
   btnBack.update(1000);
   btnOk.update(1000);
 
