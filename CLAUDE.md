@@ -6,7 +6,7 @@
 - **AgentTray:** WPF รันใน session ของผู้ใช้
 - **Console:** WPF ของครู
 - **OnlineConsole:** Blazor Server สำหรับใช้บนมือถือผ่าน Tailscale
-- **RemoteBridge:** ESP32 knob
+- **RemoteBridge:** ตัวรับคำสั่งจาก ESP32 knob (ตัว firmware ของ knob แยกไปอยู่ที่ `side-projects/RemoteLockKnob/` แล้ว)
 - **UninstallHelper**
 - **ตัวติดตั้ง:** WiX v5 สอง MSI
 
@@ -34,6 +34,7 @@
 
 ## กติกาการทำงานแบบ orchestrator/worker
 
+- **ข้อยกเว้น `side-projects/`:** โฟลเดอร์นี้เป็นโปรเจคอิสระ (เช่น firmware ESP32) ไม่อยู่ใต้กติกา WP/roadmap/branch `feat/p1-<wp>` ข้างล่าง แก้ได้ตรงๆ ตาม README ของแต่ละโปรเจค ไม่ต้อง build .NET solution และไม่ต้องอัปเดต roadmap · ส่วนที่ยังใช้คือ conventional commit, รายงานภาษาไทย และห้าม commit ค่าลับ
 - 1 work package (WP) = 1 branch `feat/p1-<wp>` ทำใน worktree ของตัวเอง ห้าม commit ตรงเข้า main
 - แตะได้เฉพาะไฟล์ที่ WP ของตัวเองระบุไว้ใน roadmap ถ้าต้องแก้ไฟล์ของ WP อื่น ให้แจ้ง orchestrator ห้ามแก้เอง
 - **`Server/Program.cs` เป็นจุดชนหลัก:** endpoint ใหม่ให้เขียนใน `src/OnionProcOparetor.Server/Endpoints/<Feature>Endpoints.cs` เป็น extension method `MapXxxEndpoints()` แล้วเพิ่มใน Program.cs แค่บรรทัดเดียว
