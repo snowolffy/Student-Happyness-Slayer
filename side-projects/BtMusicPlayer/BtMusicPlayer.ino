@@ -542,11 +542,26 @@ void loop() {
       break;
   }
 
-  if (screen == SCREEN_PLAYER && millis() - lastReport > 5000) {
+  // พิมพ์อุปกรณ์ที่เพิ่งเจอ (เผื่อจอมีปัญหา จะได้เห็นทาง Serial ด้วย)
+  static int lastPrintedCount = 0;
+  int count = deviceCount;
+  for (int i = lastPrintedCount; i < count; i++) {
+    Serial.printf("found: %s (%d dBm)\n", devices[i].name, devices[i].rssi);
+  }
+  lastPrintedCount = count;
+
+  // สถานะทุก 5 วิ ทุกหน้า - ถ้าบรรทัดนี้หยุดขึ้น แปลว่าค้างจริง
+  if (millis() - lastReport > 5000) {
     lastReport = millis();
-    Serial.printf("song %d %s | %u/%u frames in ring | %dHz %dch %dbps | ",
-                  currentSong + 1, paused ? "paused" : "playing", (unsigned)ringUsed(),
-                  (unsigned)RING_FRAMES, songSampleRate, songChannels, songBitrate);
+    if (screen == SCREEN_PLAYER) {
+      Serial.printf("song %d %s | %u/%u frames in ring | %dHz %dch %dbps | ",
+                    currentSong + 1, paused ? "paused" : "playing", (unsigned)ringUsed(),
+                    (unsigned)RING_FRAMES, songSampleRate, songChannels, songBitrate);
+    } else {
+      Serial.printf("%s | devices: %d | ring %u/%u | ",
+                    screen == SCREEN_PICK ? "scanning" : "connecting", count,
+                    (unsigned)ringUsed(), (unsigned)RING_FRAMES);
+    }
     printHeap("tick");
   }
 
