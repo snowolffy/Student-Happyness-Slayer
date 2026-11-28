@@ -1,0 +1,6 @@
+# ค่าลับ (WiFi, REMOTE_SECRET) อยู่บนดิสก์เท่านั้น ห้ามเข้า git - secrets.h.example คือแม่แบบที่ commit ไว้
+secrets.h
+
+# arduino-cli.exe ที่โหลดมาไว้ compile-check ในเครื่อง - เป็น binary ไม่ใช่ source
+arduino-cli.exe
+build/
