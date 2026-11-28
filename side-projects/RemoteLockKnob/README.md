@@ -17,7 +17,8 @@ Firmware ESP32 + จอ OLED SSD1306 128x64 (I2C) แยกเป็นโปร
 | GPIO13 | `<` |
 | GPIO14 | `>` |
 | GPIO25 | BACK / เมนู WiFi |
-| GPIO35 | OK / ยืนยัน (input-only ไม่มี pull-up ในตัว ต้องมี pull-up ภายนอก) |
+| GPIO4 | buzzer (active buzzer TMB12A05) |
+| GPIO36 | OK / ยืนยัน (input-only ไม่มี pull-up ในตัว ต้องมี pull-up ภายนอก) |
 
 ห้ามใช้ GPIO12 เพราะเป็น strapping pin และทดสอบแล้วว่าทำให้บอร์ดบูตไม่ติด
 
