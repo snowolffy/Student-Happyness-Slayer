@@ -67,7 +67,10 @@
 
 - เว็บ: แปลงที่ online-audio-converter.com แล้วทำ .h ที่
   https://notisrac.github.io/FileToCArray/ (Treat as binary, uint8_t/byte, const)
-- เครื่องที่มี ffmpeg: `python tools/song2h.py เพลง.mp3 song1 --rate 22050 --kbps 32` (ตัด ID3/รูปปกออกให้)
+- **ทั้งโฟลเดอร์ทีเดียว (แนะนำ):** `python tools/make_songs.py โฟลเดอร์เพลง` → สร้าง song1.h, song2.h, ... + songs.h
+  ให้ครบ (ค่าเริ่มต้น 22050 Hz mono 24 kbps, `--kbps 32` ได้) เรียงตามชื่อไฟล์ ชื่อบนจอจากชื่อไฟล์ และเตือนถ้าเกินที่
+  ต้องมี Python + ffmpeg: `winget install Python.Python.3.12` และ `winget install Gyan.FFmpeg`
+- ทีละเพลง: `python tools/song2h.py เพลง.mp3 song1 --rate 22050 --kbps 24` (ตัด ID3/รูปปกออกให้)
 
 ไฟล์ `song<เลข>.h` ถูก gitignore ไว้ (เพลงจริงใหญ่และอาจมีลิขสิทธิ์) · `demo_jingle.h` (44.1k) กับ
 `demo_jingle_22k.h` (22.05k) เป็นทำนองทดสอบที่สร้างขึ้นเอง ลบออกได้เมื่อไม่ต้องการ
