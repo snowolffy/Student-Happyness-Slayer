@@ -22,6 +22,10 @@
     BACK ค้าง 1 วิ (ทุกหน้าย่อย) = รีสตาร์ทกลับไปเลือกอุปกรณ์ใหม่
   เมนู: Song list (เลือกเพลงจากรายการ) / Volume / Mode (Repeat all -> Repeat one -> Shuffle) / Change device
 
+  หูฟังหลุด (เดินไกล/ปิดหูฟัง): หยุดเพลงไว้ แล้วต่อกลับเองอัตโนมัติ ต่อติดแล้วเล่นต่อจากจุดเดิม
+  บูตเครื่อง: ต่อหูฟังตัวล่าสุดเอง (ถ้าเปิดอยู่) - Change device ในเมนู = ลืมตัวล่าสุดแล้วกลับไปเลือกใหม่
+  มุมขวาบนหน้าเล่นเพลง = แท่งความแรงสัญญาณ, กำลังส่ง BT ตั้งไว้สูงสุด (+9 dBm)
+
   รองรับเพลง 44100, 22050 และ 11025 Hz (22050/11025 ขยายเป็น 44100 ตอนเล่น) - rate อื่นจอขึ้นเตือน
 
   partitions.csv ในโฟลเดอร์นี้: ยก flash ที่ Huge APP เว้นไว้เป็น SPIFFS (ไม่ได้ใช้) มาให้โปรแกรม+เพลง
@@ -34,6 +38,9 @@
 #include "BluetoothA2DPSource.h"
 #include "MP3DecoderHelix.h"
 #include <esp_heap_caps.h>
+#include <esp_bt.h>          // esp_bredr_tx_power_set
+#include <esp_gap_bt_api.h>  // esp_bt_gap_read_rssi_delta
+#include <Preferences.h>     // จำชื่อหูฟังตัวล่าสุด (ตัว library จำแค่ address)
 
 using namespace libhelix;
 
@@ -133,7 +140,29 @@ size_t songPos = 0; // ตำแหน่งในไฟล์ MP3 - ใช้�
 // ================================================================
 // Bluetooth + หน้าเลือกอุปกรณ์ (เหมือน BtAudioTest)
 // ================================================================
-BluetoothA2DPSource a2dp;
+// ความแรงสัญญาณขณะต่ออยู่: ESP32 ให้มาเป็น "delta เทียบกับช่วงที่ดี" (0 = ดี, ติดลบ = อ่อนลง) ไม่ใช่ dBm ตรงๆ
+volatile int linkRssiDelta = 0;
+volatile bool linkRssiValid = false;
+
+/// BluetoothA2DPSource + ดักผลอ่าน RSSI ของลิงก์ที่ต่ออยู่ - library ถือ GAP callback ไว้เอง
+/// จึง override แล้วส่งต่อให้ตัวเดิมทุก event (ไม่งั้น scan/connect ของ library จะพัง)
+class MusicA2DPSource : public BluetoothA2DPSource {
+ protected:
+  void app_gap_callback(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t* param) override {
+    if (event == ESP_BT_GAP_READ_RSSI_DELTA_EVT) {
+      if (param->read_rssi_delta.stat == ESP_BT_STATUS_SUCCESS) {
+        linkRssiDelta = param->read_rssi_delta.rssi_delta;
+        linkRssiValid = true;
+      }
+    }
+    BluetoothA2DPSource::app_gap_callback(event, param);
+  }
+};
+MusicA2DPSource a2dp;
+
+Preferences prefs;
+bool everConnected = false;  // เคยต่อติดแล้วในรอบบูตนี้ -> หลุดแล้วต่อกลับ = เล่นต่อจากเดิม ไม่เริ่มเพลงแรกใหม่
+bool reconnecting = false;   // หน้า Connecting อยู่ในโหมด "ต่อกลับเอง" (หลุด หรือบูตแล้วต่อตัวล่าสุด)
 
 struct FoundDevice {
   char name[33];
@@ -457,14 +486,18 @@ void drawPickScreen() {
 
 void drawConnectingScreen() {
   display.setCursor(0, 0);
-  display.println("Connecting...");
+  display.println(reconnecting ? "Reconnecting..." : "Connecting...");
   display.drawFastHLine(0, 10, 128, SSD1306_WHITE);
   display.setCursor(0, 16);
-  printClipped(chosenName, 21);
+  printClipped(chosenName[0] ? chosenName : "last device", 21);
   display.setCursor(0, 32);
   display.printf("%lus", (millis() - connectStartedAt) / 1000);
+  if (reconnecting) {
+    display.setCursor(0, 44);
+    display.print("turn headphones on");
+  }
   display.setCursor(0, 56);
-  display.print("BACK = cancel");
+  display.print("BACK = pick device");
 }
 
 void drawPlayIcon(int x, int y) {
@@ -495,18 +528,41 @@ void drawHeader(const char* title) {
   display.drawFastHLine(0, 10, 128, SSD1306_WHITE);
 }
 
+/// แท่งสัญญาณ 4 ขีด จาก RSSI delta - เกณฑ์ตั้งคร่าวๆ ยังไม่ได้วัดเทียบกับระยะจริง
+int signalBars() {
+  if (!linkRssiValid) return -1;
+  int d = linkRssiDelta;
+  if (d >= 0) return 4;
+  if (d >= -5) return 3;
+  if (d >= -12) return 2;
+  if (d >= -20) return 1;
+  return 0;
+}
+
+void drawSignalBars(int x, int y) {
+  int bars = signalBars();
+  for (int i = 0; i < 4; i++) {
+    int h = 2 + i * 2;
+    int bx = x + i * 4;
+    int by = y + 8 - h;
+    if (i < bars) display.fillRect(bx, by, 3, h, SSD1306_WHITE);
+    else display.drawFastHLine(bx, y + 7, 3, SSD1306_WHITE); // ขีดว่าง = ไม่มีสัญญาณขั้นนี้
+  }
+}
+
 void drawNowPlaying() {
   int song = currentSong;
 
   // บรรทัดบน: เลขเพลง + โหมด + ชื่ออุปกรณ์
   display.setCursor(0, 0);
   display.printf("%d/%d", song + 1, SONG_COUNT);
+  drawSignalBars(112, 0);
   if (playMode == MODE_ONE) display.print(" [1]");
   if (playMode == MODE_SHUFFLE) display.print(" [S]");
   int16_t x = display.getCursorX() + 6;
-  if (x < 116) {
+  if (x < 104) {
     display.setCursor(x, 0);
-    printClipped(chosenName, (128 - x) / 6);
+    printClipped(chosenName, (110 - x) / 6);
   }
   display.drawFastHLine(0, 10, 128, SSD1306_WHITE);
 
@@ -645,6 +701,38 @@ void handlePick() {
   }
 }
 
+/// ต่อติดแล้ว (ครั้งแรก, ต่อกลับหลังหลุด, หรือ library ต่อตัวล่าสุดให้ตอนบูต)
+void onConnected() {
+  // address/ชื่อของตัวที่ต่ออยู่จริง - ใช้อ่าน RSSI และจำไว้ใช้ตอนบูตครั้งหน้า
+  memcpy(chosenAddr, *a2dp.get_last_peer_address(), 6);
+  if (chosenName[0] == '\0') {
+    portENTER_CRITICAL(&deviceLock);
+    for (int i = 0; i < deviceCount; i++) {
+      if (memcmp(devices[i].addr, chosenAddr, 6) == 0) {
+        strncpy(chosenName, devices[i].name, sizeof(chosenName) - 1);
+        chosenName[sizeof(chosenName) - 1] = '\0';
+      }
+    }
+    portEXIT_CRITICAL(&deviceLock);
+  }
+  if (chosenName[0] && prefs.getString("name", "") != chosenName) prefs.putString("name", chosenName);
+
+  screen = SCREEN_PLAYER;
+  reconnecting = false;
+  linkRssiValid = false;
+  if (!everConnected) {
+    everConnected = true;
+    view = VIEW_NOW;
+    historyLen = 0;
+    playSong(0);
+    Serial.println("CONNECTED - เริ่มเล่นเพลงแรก");
+  } else {
+    paused = false; // ต่อกลับหลังหลุด -> เล่นต่อจากจุดเดิม
+    Serial.println("RECONNECTED - เล่นต่อ");
+  }
+  printHeap("connected");
+}
+
 void restartToPick() {
   Serial.println("รีสตาร์ทเพื่อเลือกอุปกรณ์ใหม่");
   if (displayReady) {
@@ -653,8 +741,11 @@ void restartToPick() {
     display.print("Restarting...");
     display.display();
   }
+  // ลืมหูฟังตัวล่าสุด ไม่งั้นบูตขึ้นมา auto-reconnect จะต่อกลับตัวเดิมทันที
+  a2dp.clean_last_connection();
+  prefs.remove("name");
   delay(300);
-  ESP.restart(); // ทางที่ชัวร์สุด - library ไม่การันตีว่าจะ scan ต่อเองหลัง disconnect
+  ESP.restart(); // ทางที่ชัวร์สุดในการกลับไป scan ใหม่
 }
 
 /// ความยาวเพลงปัจจุบัน (วินาที) จาก bitrate - 0 = ยังไม่รู้ (ยังไม่ได้ถอด frame แรก)
@@ -788,10 +879,34 @@ void setup() {
   printHeap("after decoder");
 
   a2dp.set_ssid_callback(onDeviceFound);
-  a2dp.set_auto_reconnect(false);
+  // ต่อกลับตัวล่าสุดเอง: ตอนบูต (ตัวที่จำไว้ใน NVS) และตอนหลุดระหว่างใช้ - ลอง 5 รอบ
+  // ไม่ติดแล้ว library จะกลับไป scan เอง รายชื่อบนหน้าเลือกอุปกรณ์จะขึ้นมาใหม่
+  a2dp.set_auto_reconnect(true, 5);
   a2dp.set_data_callback_in_frames(getFrames);
   a2dp.start();
   printHeap("after BT start");
+
+  // กำลังส่ง BR/EDR สูงสุดของ ESP32 (+9 dBm) - ค่าเริ่มต้นอาจต่ำกว่านี้ ระยะจะสั้น
+  esp_err_t txErr = esp_bredr_tx_power_set(ESP_PWR_LVL_P9, ESP_PWR_LVL_P9);
+  esp_power_level_t txMin, txMax;
+  esp_bredr_tx_power_get(&txMin, &txMax);
+  Serial.printf("BT TX power: set %s, level min %d max %d (7 = +9dBm)\n",
+                txErr == ESP_OK ? "OK" : "FAILED", (int)txMin, (int)txMax);
+
+  prefs.begin("btmusic", false);
+  String lastName = prefs.getString("name", "");
+  esp_bd_addr_t* last = a2dp.get_last_peer_address();
+  bool hasLast = false;
+  for (int i = 0; i < 6; i++) if ((*last)[i] != 0) hasLast = true;
+  if (hasLast) {
+    // มีหูฟังที่เคยต่อ -> library กำลังต่อกลับให้เอง ไปหน้า Reconnecting รอ
+    strncpy(chosenName, lastName.c_str(), sizeof(chosenName) - 1);
+    memcpy(chosenAddr, *last, 6);
+    reconnecting = true;
+    connectStartedAt = millis();
+    screen = SCREEN_CONNECTING;
+    Serial.printf("ต่อกลับหูฟังตัวล่าสุด: %s\n", chosenName[0] ? chosenName : "(ไม่รู้ชื่อ)");
+  }
 
   // decoder อยู่ core 1 (ฝั่งเดียวกับ loop) - BT stack อยู่ core 0
   xTaskCreatePinnedToCore(decoderTask, "mp3", 8192, nullptr, 2, nullptr, 1);
@@ -809,31 +924,44 @@ void loop() {
   bool connected = a2dp.is_connected();
   switch (screen) {
     case SCREEN_PICK:
+      if (connected) { onConnected(); break; } // library ต่อกลับตัวเก่าได้เองระหว่างอยู่หน้านี้
       handlePick();
       break;
     case SCREEN_CONNECTING:
       if (connected) {
-        screen = SCREEN_PLAYER;
-        view = VIEW_NOW;
-        historyLen = 0;
-        playSong(0);
-        Serial.println("CONNECTED - เริ่มเล่นเพลงแรก");
-        printHeap("connected");
+        onConnected();
+      } else if (reconnecting && millis() - connectStartedAt > 45000) {
+        // ต่อกลับเองไม่สำเร็จ (library ลองครบแล้วกลับไป scan) -> ไปหน้าเลือกอุปกรณ์ให้เลือกเอง
+        reconnecting = false;
+        screen = SCREEN_PICK;
+        Serial.println("ต่อกลับไม่ได้ - กลับไปหน้าเลือกอุปกรณ์");
       } else if (btnBack.evPress) {
         clearChoice();
+        reconnecting = false;
         screen = SCREEN_PICK;
       }
       break;
     case SCREEN_PLAYER:
       if (!connected) {
-        clearChoice();
+        // หลุด: หยุดเพลงไว้ตรงนั้น แล้วรอ library ต่อกลับเอง (auto-reconnect) - ไม่ต้องรีสตาร์ท
         paused = true;
-        screen = SCREEN_PICK;
-        Serial.println("DISCONNECTED");
+        seeking = false;
+        linkRssiValid = false;
+        reconnecting = true;
+        connectStartedAt = millis();
+        screen = SCREEN_CONNECTING;
+        Serial.println("DISCONNECTED - กำลังต่อกลับเอง");
         break;
       }
       handlePlayer();
       break;
+  }
+
+  // อ่านความแรงสัญญาณทุก 1 วิ ขณะต่ออยู่ (ผลมาทาง GAP callback ของ MusicA2DPSource)
+  static unsigned long lastRssiRead = 0;
+  if (connected && millis() - lastRssiRead > 1000) {
+    lastRssiRead = millis();
+    esp_bt_gap_read_rssi_delta(chosenAddr);
   }
 
   // พิมพ์อุปกรณ์ที่เพิ่งเจอ (เผื่อจอมีปัญหา จะได้เห็นทาง Serial ด้วย)
@@ -848,12 +976,13 @@ void loop() {
   if (millis() - lastReport > 5000) {
     lastReport = millis();
     if (screen == SCREEN_PLAYER) {
-      Serial.printf("song %d %s | %u/%u frames in ring | %dHz %dch %dbps | ",
+      Serial.printf("song %d %s | %u/%u frames in ring | %dHz %dch %dbps | rssi delta %s%d | ",
                     currentSong + 1, paused ? "paused" : "playing", (unsigned)ringUsed(),
-                    (unsigned)RING_FRAMES, songSampleRate, songChannels, songBitrate);
+                    (unsigned)RING_FRAMES, songSampleRate, songChannels, songBitrate,
+                    linkRssiValid ? "" : "?", (int)linkRssiDelta);
     } else {
       Serial.printf("%s | devices: %d | ring %u/%u | ",
-                    screen == SCREEN_PICK ? "scanning" : "connecting", count,
+                    screen == SCREEN_PICK ? "scanning" : (reconnecting ? "reconnecting" : "connecting"), count,
                     (unsigned)ringUsed(), (unsigned)RING_FRAMES);
     }
     printHeap("tick");
