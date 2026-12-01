@@ -196,7 +196,8 @@ char chosenName[33] = "";
 
 enum AppMode { APP_HOME, APP_MUSIC, APP_LAMP };
 AppMode appMode = APP_HOME;
-enum Screen { SCREEN_HOME, SCREEN_DISPLAY_SET, SCREEN_PICK, SCREEN_CONNECTING, SCREEN_PLAYER, SCREEN_LAMP };
+enum Screen { SCREEN_HOME, SCREEN_DISPLAY_SET, SCREEN_PICK, SCREEN_CONNECTING, SCREEN_PLAYER, SCREEN_LAMP,
+              SCREEN_NO_SONGS };
 Screen screen = SCREEN_HOME;
 int pickCursor = 0;
 int pickScrollTop = 0;
@@ -394,6 +395,7 @@ void printHeap(const char* label) {
 // คำสั่งเพลง (เรียกจาก loop)
 // ================================================================
 void playSong(int index) {
+  if (SONG_COUNT == 0) return;
   requestedSong = (index % SONG_COUNT + SONG_COUNT) % SONG_COUNT;
   songRequestPending = true;
   paused = false;
@@ -689,6 +691,15 @@ void drawScreen() {
     case SCREEN_HOME: drawHome(); break;
     case SCREEN_DISPLAY_SET: drawDisplaySettings(); break;
     case SCREEN_LAMP: drawLampScreen(); break;
+    case SCREEN_NO_SONGS:
+      drawHeader("Music");
+      display.setCursor(0, 18);
+      display.println("No songs!");
+      display.println();
+      display.println("Add songs in songs.h");
+      display.setCursor(0, 56);
+      display.print("BACK: home");
+      break;
   }
   display.display();
 }
@@ -739,6 +750,13 @@ void onConnected() {
     portEXIT_CRITICAL(&deviceLock);
   }
   if (chosenName[0] && prefs.getString("name", "") != chosenName) prefs.putString("name", chosenName);
+
+  // ตั้งกำลังส่งซ้ำตอนต่อติด - ตอน a2dp.start() ตั้งแล้วได้ OK แต่อ่านกลับได้แค่ระดับ 4-5 (ผลทดสอบจริง)
+  // น่าจะเพราะ BT เริ่ม scan ไปก่อนแล้ว ลองตั้งอีกรอบตอนมีลิงก์ แล้วพิมพ์ดูว่าขึ้นไหม
+  esp_bredr_tx_power_set(ESP_PWR_LVL_P9, ESP_PWR_LVL_P9);
+  esp_power_level_t txMin, txMax;
+  esp_bredr_tx_power_get(&txMin, &txMax);
+  Serial.printf("BT TX power (connected): level min %d max %d (7 = +9dBm)\n", (int)txMin, (int)txMax);
 
   screen = SCREEN_PLAYER;
   reconnecting = false;
@@ -894,6 +912,12 @@ void startMusicMode() {
   for (int i = 0; i < SONG_COUNT; i++) {
     Serial.printf("  %d. %s (%u bytes)\n", i + 1, SONGS[i].title, (unsigned)SONGS[i].length);
   }
+  if (SONG_COUNT == 0) {
+    // songs.h ว่าง (เช่นลบ demo แล้วยังไม่ได้ใส่เพลง) - เดิม decoder ไปอ่าน SONGS[0] ที่ไม่มีอยู่แล้ว crash
+    Serial.println("ไม่มีเพลงใน songs.h - ไม่เปิด Bluetooth");
+    screen = SCREEN_NO_SONGS;
+    return;
+  }
 
   // จอง ring buffer ก่อนเปิด BT จะได้ได้ก้อน RAM ใหญ่ติดกัน
   ring = (Frame*)heap_caps_malloc(RING_FRAMES * sizeof(Frame), MALLOC_CAP_8BIT);
@@ -1000,6 +1024,9 @@ void loop() {
       break;
     case SCREEN_LAMP:
       handleLamp();
+      break;
+    case SCREEN_NO_SONGS:
+      if (btnBack.evShort || btnOk.evPress) goHome();
       break;
     case SCREEN_PICK:
       if (connected) { onConnected(); break; } // library ต่อกลับตัวเก่าได้เองระหว่างอยู่หน้านี้
