@@ -1,5 +1,10 @@
 /*
-  BtMusicPlayer - เล่นเพลง MP3 ที่ฝังไว้ใน flash ออกหูฟัง Bluetooth
+  BtMusicPlayer - gadget: เล่นเพลง MP3 ที่ฝังไว้ใน flash ออกหูฟัง Bluetooth + รีโมทไฟ (ESP-NOW)
+
+  เปิดเครื่อง -> หน้า Home (ยังไม่เปิด Bluetooth / ESP-NOW) เลือก:
+    Music (Bluetooth) | Lamp (รีโมท RfidLamp ผ่าน ESP-NOW, ดู lamp_remote.h) | Display (ความสว่าง/เวลาดับจอ)
+  ออกจากโหมด (Home ในเมนู / BACK ในโหมด Lamp) = รีสตาร์ทกลับ Home
+  จอ: ดับเองเมื่อไม่ได้แตะตามเวลาที่ตั้ง, จอดับอยู่กดปุ่มแรก = แค่ปลุกจอ, OK ค้าง 1 วิ = ดับจอทันที (ดู display_power.h)
   บอร์ด: Friend Robot HiFi 1.1 (ESP32-D0WDQ6, จอ OLED SSD1306 128x64, ปุ่ม 13/14/25/36)
   ต่อยอดจาก BtAudioTest (หน้าเลือกอุปกรณ์เหมือนเดิม ที่ทดสอบแล้วว่าต่อหูฟังติด)
 
@@ -73,10 +78,22 @@ struct Button {
   unsigned long downAt;
   bool longFired;
   bool evPress, evShort, evLong; // event ของรอบนี้ - อ่านได้หลัง update()
+  bool ignoreUntilRelease;        // ปุ่มนี้ถูกใช้ปลุกจอ - ไม่นับ event ใดๆ จนกว่าจะปล่อย
+
+  /// ทิ้ง event ของการกดครั้งนี้ทั้งหมด (รวมตอนปล่อย/กดค้าง)
+  void swallow() {
+    evPress = evShort = evLong = false;
+    if (down) ignoreUntilRelease = true;
+  }
 
   void update(unsigned long longMs) {
     evPress = evShort = evLong = false;
     bool now = digitalRead(pin) == LOW; // active-LOW เหมือน RemoteLockKnob
+    if (ignoreUntilRelease) {
+      if (!now) ignoreUntilRelease = false;
+      down = now;
+      return;
+    }
     if (now && !down) { downAt = millis(); longFired = false; evPress = true; }
     if (now && !longFired && millis() - downAt >= longMs) { longFired = true; evLong = true; }
     if (!now && down && !longFired) evShort = true;
@@ -177,8 +194,10 @@ volatile bool hasChoice = false;
 uint8_t chosenAddr[6];
 char chosenName[33] = "";
 
-enum Screen { SCREEN_PICK, SCREEN_CONNECTING, SCREEN_PLAYER };
-Screen screen = SCREEN_PICK;
+enum AppMode { APP_HOME, APP_MUSIC, APP_LAMP };
+AppMode appMode = APP_HOME;
+enum Screen { SCREEN_HOME, SCREEN_DISPLAY_SET, SCREEN_PICK, SCREEN_CONNECTING, SCREEN_PLAYER, SCREEN_LAMP };
+Screen screen = SCREEN_HOME;
 int pickCursor = 0;
 int pickScrollTop = 0;
 const int VISIBLE_ROWS = 5;
@@ -606,18 +625,16 @@ void drawNowPlaying() {
   }
 }
 
-const int MENU_COUNT = 4;
+void drawScrollList(const char* title, const char* const* items, int count, int cursor, int& scrollTop);
+const int MENU_COUNT = 7;
+int menuScrollTop = 0;
 
 void drawMenu() {
-  drawHeader("Menu");
   char modeLine[24];
   snprintf(modeLine, sizeof(modeLine), "Mode: %s", PLAY_MODE_NAMES[playMode]);
-  const char* items[MENU_COUNT] = {"Song list", "Volume", modeLine, "Change device"};
-  for (int i = 0; i < MENU_COUNT; i++) {
-    drawListRow(i, i == menuCursor);
-    display.print(items[i]);
-  }
-  display.setTextColor(SSD1306_WHITE);
+  const char* items[MENU_COUNT] = {"Song list", "Volume", modeLine, "Display", "Screen off",
+                                   "Change device", "Home"};
+  drawScrollList("Menu", items, MENU_COUNT, menuCursor, menuScrollTop);
 }
 
 void drawSongList() {
@@ -657,8 +674,11 @@ void drawPlayerScreen() {
   }
 }
 
+#include "display_power.h"
+#include "lamp_remote.h"
+
 void drawScreen() {
-  if (!displayReady) return;
+  if (!displayReady || !screenOn) return; // จอดับอยู่ ไม่ต้องเสียเวลาส่งภาพ
   display.clearDisplay();
   display.setTextSize(1);
   display.setTextColor(SSD1306_WHITE);
@@ -666,6 +686,9 @@ void drawScreen() {
     case SCREEN_PICK: drawPickScreen(); break;
     case SCREEN_CONNECTING: drawConnectingScreen(); break;
     case SCREEN_PLAYER: drawPlayerScreen(); break;
+    case SCREEN_HOME: drawHome(); break;
+    case SCREEN_DISPLAY_SET: drawDisplaySettings(); break;
+    case SCREEN_LAMP: drawLampScreen(); break;
   }
   display.display();
 }
@@ -733,19 +756,35 @@ void onConnected() {
   printHeap("connected");
 }
 
-void restartToPick() {
-  Serial.println("รีสตาร์ทเพื่อเลือกอุปกรณ์ใหม่");
+void showRestarting() {
   if (displayReady) {
+    if (!screenOn) setScreenOn(true);
     display.clearDisplay();
+    display.setTextSize(1);
+    display.setTextColor(SSD1306_WHITE);
     display.setCursor(0, 24);
     display.print("Restarting...");
     display.display();
   }
-  // ลืมหูฟังตัวล่าสุด ไม่งั้นบูตขึ้นมา auto-reconnect จะต่อกลับตัวเดิมทันที
-  a2dp.clean_last_connection();
-  prefs.remove("name");
   delay(300);
-  ESP.restart(); // ทางที่ชัวร์สุดในการกลับไป scan ใหม่
+}
+
+/// กลับหน้า Home - Bluetooth/WiFi ปิดกลางทางให้สะอาดไม่ได้ จึงรีสตาร์ททั้งบอร์ด (~1 วิ)
+void goHome() {
+  Serial.println("กลับ Home");
+  prefs.putUChar("next", 0);
+  showRestarting();
+  ESP.restart();
+}
+
+/// Change device: ลืมหูฟังตัวล่าสุด แล้วรีสตาร์ทเข้าโหมดเพลงตรงๆ (ข้าม Home) ไปหน้าเลือกอุปกรณ์
+void restartToPick() {
+  Serial.println("รีสตาร์ทเพื่อเลือกอุปกรณ์ใหม่");
+  a2dp.clean_last_connection(); // ไม่งั้นบูตขึ้นมา auto-reconnect จะต่อกลับตัวเดิมทันที
+  prefs.remove("name");
+  prefs.putUChar("next", 1);
+  showRestarting();
+  ESP.restart();
 }
 
 /// ความยาวเพลงปัจจุบัน (วินาที) จาก bitrate - 0 = ยังไม่รู้ (ยังไม่ได้ถอด frame แรก)
@@ -802,7 +841,8 @@ void handlePlayer() {
 
   switch (view) {
     case VIEW_NOW:
-      if (btnOk.evPress) paused = !paused;
+      if (btnOk.evShort) paused = !paused;     // OK สั้น (ปล่อยก่อน 1 วิ) = เล่น/หยุด
+      if (btnOk.evLong) setScreenOn(false);    // OK ค้าง 1 วิ = ดับจอ เพลงเล่นต่อ
       handleSeekButtons();
       if (btnBack.evShort) { menuCursor = 0; view = VIEW_MENU; }
       break;
@@ -816,7 +856,10 @@ void handlePlayer() {
           case 0: openSongList(); break;
           case 1: view = VIEW_VOLUME; break;
           case 2: playMode = (PlayMode)((playMode + 1) % 3); historyLen = 0; break; // กดซ้ำวนโหมด
-          case 3: restartToPick(); break;
+          case 3: dispReturnToPlayer = true; dispCursor = 0; screen = SCREEN_DISPLAY_SET; break;
+          case 4: view = VIEW_NOW; setScreenOn(false); break;
+          case 5: restartToPick(); break;
+          case 6: goHome(); break;
         }
       }
       break;
@@ -843,27 +886,14 @@ void handlePlayer() {
 }
 
 // ================================================================
-void setup() {
-  Serial.begin(115200);
-  delay(300);
-  Serial.println();
-  Serial.println("=== BtMusicPlayer ===");
-  Serial.printf("Songs: %d\n", SONG_COUNT);
+/// เข้าโหมดเพลง: จอง buffer/ตัวถอด MP3 แล้วเปิด Bluetooth (ทำทีเดียว ออกจากโหมด = รีสตาร์ท)
+void startMusicMode() {
+  appMode = APP_MUSIC;
+  screen = SCREEN_PICK;
+  Serial.printf("Music mode - songs: %d\n", SONG_COUNT);
   for (int i = 0; i < SONG_COUNT; i++) {
     Serial.printf("  %d. %s (%u bytes)\n", i + 1, SONGS[i].title, (unsigned)SONGS[i].length);
   }
-  Serial.printf("Sketch: %u bytes, free for sketch: %u bytes\n", ESP.getSketchSize(), ESP.getFreeSketchSpace());
-  printHeap("boot");
-
-  pinMode(BTN_PREV_PIN, INPUT_PULLUP);
-  pinMode(BTN_NEXT_PIN, INPUT_PULLUP);
-  pinMode(BTN_BACK_PIN, INPUT_PULLUP);
-  pinMode(SW_OK_PIN, INPUT);
-
-  Wire.begin();
-  displayReady = display.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDRESS);
-  if (!displayReady) Serial.println("OLED ไม่ตอบ - ดูผลทาง Serial อย่างเดียว");
-  drawScreen();
 
   // จอง ring buffer ก่อนเปิด BT จะได้ได้ก้อน RAM ใหญ่ติดกัน
   ring = (Frame*)heap_caps_malloc(RING_FRAMES * sizeof(Frame), MALLOC_CAP_8BIT);
@@ -879,7 +909,7 @@ void setup() {
   printHeap("after decoder");
 
   a2dp.set_ssid_callback(onDeviceFound);
-  // ต่อกลับตัวล่าสุดเอง: ตอนบูต (ตัวที่จำไว้ใน NVS) และตอนหลุดระหว่างใช้ - ลอง 5 รอบ
+  // ต่อกลับตัวล่าสุดเอง: ตอนเข้าโหมด (ตัวที่จำไว้ใน NVS) และตอนหลุดระหว่างใช้ - ลอง 5 รอบ
   // ไม่ติดแล้ว library จะกลับไป scan เอง รายชื่อบนหน้าเลือกอุปกรณ์จะขึ้นมาใหม่
   a2dp.set_auto_reconnect(true, 5);
   a2dp.set_data_callback_in_frames(getFrames);
@@ -893,7 +923,6 @@ void setup() {
   Serial.printf("BT TX power: set %s, level min %d max %d (7 = +9dBm)\n",
                 txErr == ESP_OK ? "OK" : "FAILED", (int)txMin, (int)txMax);
 
-  prefs.begin("btmusic", false);
   String lastName = prefs.getString("name", "");
   esp_bd_addr_t* last = a2dp.get_last_peer_address();
   bool hasLast = false;
@@ -912,17 +941,66 @@ void setup() {
   xTaskCreatePinnedToCore(decoderTask, "mp3", 8192, nullptr, 2, nullptr, 1);
 }
 
+void setup() {
+  Serial.begin(115200);
+  delay(300);
+  Serial.println();
+  Serial.println("=== BtMusicPlayer ===");
+  Serial.printf("Sketch: %u bytes, free for sketch: %u bytes\n", ESP.getSketchSize(), ESP.getFreeSketchSpace());
+  printHeap("boot");
+
+  pinMode(BTN_PREV_PIN, INPUT_PULLUP);
+  pinMode(BTN_NEXT_PIN, INPUT_PULLUP);
+  pinMode(BTN_BACK_PIN, INPUT_PULLUP);
+  pinMode(SW_OK_PIN, INPUT);
+
+  prefs.begin("btmusic", false);
+  loadDisplaySettings();
+
+  Wire.begin();
+  displayReady = display.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDRESS);
+  if (!displayReady) Serial.println("OLED ไม่ตอบ - ดูผลทาง Serial อย่างเดียว");
+  applyBrightness();
+  lastActivity = millis();
+
+  // "next" = หน้าที่จะไปหลังรีสตาร์ท (Change device ตั้งเป็น 1 = เข้าโหมดเพลงเลย) ใช้ครั้งเดียวแล้วล้าง
+  uint8_t next = prefs.getUChar("next", 0);
+  if (next != 0) prefs.remove("next");
+  if (next == 1) startMusicMode();
+  else screen = SCREEN_HOME; // ปกติ: เปิดเครื่องมาหน้า Home ยังไม่เปิด Bluetooth / ESP-NOW
+  drawScreen();
+}
+
 void loop() {
   static unsigned long lastDraw = 0;
-  static unsigned long lastReport = 0;
 
   btnPrev.update(400); // กดค้าง 0.4 วิ = เริ่มกรอ
   btnNext.update(400);
   btnBack.update(1000);
   btnOk.update(1000);
 
-  bool connected = a2dp.is_connected();
+  // จอดับแล้วกดปุ่ม = แค่ปลุกจอ (ปุ่มนั้นไม่ทำคำสั่ง) / ไม่ได้แตะนานเกิน = ดับจอ (ไม่ดับระหว่างกรอเพลง)
+  handleScreenPower(seeking);
+
+  bool connected = (appMode == APP_MUSIC) && a2dp.is_connected();
   switch (screen) {
+    case SCREEN_HOME:
+      moveCursor(homeCursor, HOME_COUNT);
+      if (btnOk.evPress) {
+        if (homeCursor == 0) startMusicMode();
+        else if (homeCursor == 1) startLampMode();
+        else { dispReturnToPlayer = false; dispCursor = 0; screen = SCREEN_DISPLAY_SET; }
+      }
+      break;
+    case SCREEN_DISPLAY_SET:
+      if (handleDisplaySettings()) {
+        if (dispReturnToPlayer) { screen = SCREEN_PLAYER; view = VIEW_MENU; }
+        else screen = SCREEN_HOME;
+      }
+      break;
+    case SCREEN_LAMP:
+      handleLamp();
+      break;
     case SCREEN_PICK:
       if (connected) { onConnected(); break; } // library ต่อกลับตัวเก่าได้เองระหว่างอยู่หน้านี้
       handlePick();
@@ -957,6 +1035,25 @@ void loop() {
       break;
   }
 
+  // ระหว่างตั้งค่าจอจากเมนูเพลง: หูฟังหลุดก็ต้องหยุดเพลงไว้เหมือนกัน (ปกติทำใน case SCREEN_PLAYER)
+  if (appMode == APP_MUSIC && screen == SCREEN_DISPLAY_SET) {
+    if (!connected && everConnected) paused = true;
+    if (songFinished && !songRequestPending) playNext(false); // เพลงจบระหว่างตั้งค่า -> ไปเพลงถัดไปตามปกติ
+  }
+
+  if (appMode == APP_MUSIC) musicHousekeeping(connected);
+
+  if (millis() - lastDraw > 100) {
+    lastDraw = millis();
+    drawScreen();
+  }
+  delay(10);
+}
+
+/// งานเบื้องหลังของโหมดเพลง: อ่าน RSSI, พิมพ์อุปกรณ์ที่เจอ, รายงานสถานะทาง Serial
+void musicHousekeeping(bool connected) {
+  static unsigned long lastReport = 0;
+
   // อ่านความแรงสัญญาณทุก 1 วิ ขณะต่ออยู่ (ผลมาทาง GAP callback ของ MusicA2DPSource)
   static unsigned long lastRssiRead = 0;
   if (connected && millis() - lastRssiRead > 1000) {
@@ -987,10 +1084,4 @@ void loop() {
     }
     printHeap("tick");
   }
-
-  if (millis() - lastDraw > 100) {
-    lastDraw = millis();
-    drawScreen();
-  }
-  delay(10);
 }
