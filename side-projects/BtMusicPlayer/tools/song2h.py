@@ -25,13 +25,13 @@ def to_header(data: bytes, name: str) -> str:
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("input")
-    p.add_argument("name", help="ชื่อตัวแปร C เช่น song1 (ภาษาอังกฤษ ไม่มีช่องว่าง)")
+    p.add_argument("name", help="C variable name, e.g. song1 (English, no spaces)")
     p.add_argument("--kbps", type=int, default=64)
     p.add_argument("--rate", type=int, default=44100, choices=[44100, 22050, 11025],
-                   help="BtMusicPlayer รองรับ 3 ค่านี้ (22050/11025 ขยายเป็น 44100 ตอนเล่น)")
+                   help="BtMusicPlayer supports these 3 (22050/11025 are upsampled to 44100 on playback)")
     p.add_argument("--stereo", action="store_true")
     p.add_argument("--start", type=float, default=0)
-    p.add_argument("--seconds", type=float, default=0, help="0 = ทั้งเพลง")
+    p.add_argument("--seconds", type=float, default=0, help="0 = whole song")
     a = p.parse_args()
     if not a.name.isidentifier():
         sys.exit("Name must be English letters/digits/_ and not start with a digit")
