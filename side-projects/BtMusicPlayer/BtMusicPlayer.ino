@@ -109,7 +109,10 @@ Button btnOk = {SW_OK_PIN};
 // ring buffer เสียง (stereo 16-bit) - producer = decoder, consumer = A2DP callback
 // SPSC แบบไม่ใช้ lock: head เขียนโดย producer อย่างเดียว, tail เขียนโดย consumer อย่างเดียว
 // ================================================================
-const uint32_t RING_FRAMES = 8192;   // 8192 x 4 bytes = 32KB = ~186ms ของเสียง
+// 4096 x 4 bytes = 16KB = ~93ms ของเสียง - เดิม 8192 (32KB) แต่หลังเพิ่ม WiFi (โหมด Lamp) ตอนเล่นเพลง heap
+// เหลือ ~15-24KB, largest block ลงไปถึง 2KB (ผลทดสอบจริง 2026-12-01) BT stack ขอ buffer ไม่ได้ -> เสียงสะดุด
+// decoder เติม ring เต็มตลอดอยู่แล้ว (log: 7400-8192/8192) จึงลดได้โดยไม่เสียความลื่น
+const uint32_t RING_FRAMES = 4096;
 Frame* ring = nullptr;
 volatile uint32_t ringHead = 0;      // ตำแหน่งที่จะเขียนถัดไป (นับสะสม ไม่วนกลับ)
 volatile uint32_t ringTail = 0;      // ตำแหน่งที่จะอ่านถัดไป
