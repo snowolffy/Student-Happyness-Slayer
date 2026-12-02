@@ -1,14 +1,19 @@
 // Reader - อ่านนิยายตัวเองจาก GitHub repo ส่วนตัว (ดู side-projects/NovelReader/novel-repo-template)
 //
 // ESP32 วาดภาษาไทยเองไม่ได้ -> GitHub Actions ใน repo นิยายวาดทุกหน้าเป็นภาพ 128x64 ไว้ใน branch "pages"
-// Reader แค่ดาวน์โหลดภาพ (Sync) เก็บใน LittleFS แล้วอ่านออฟไลน์ - ใช้เน็ตเฉพาะตอน Sync
+// Reader ดาวน์โหลดเก็บใน LittleFS แล้วอ่านออฟไลน์
 //
-// ไฟล์จาก branch pages:
-//   index.bin  "NVL1" | u16 ตอน | u16 0 | ชื่อเรื่อง 128x16 | ต่อตอน: u16 หน้า | u16 0 | u32 crc32 | ชื่อตอน 128x16
-//   chNNN.bin  หน้าละ 1024 bytes (128x64 1bpp แถวละ 16 bytes MSB ซ้าย) = รูปแบบ drawBitmap
-// Sync โหลดเฉพาะตอนที่ crc32 เปลี่ยน
+// ไฟล์จาก branch pages (สร้างโดย tools/render_pages.py):
+//   index.bin  "NVL2" | u16 ตอน | u16 0 | ชื่อเรื่อง 128x16
+//              ต่อตอน: u16 หน้า | u16 0 | u32 crc32 ของไฟล์ตอน | u32 ขนาดไฟล์ตอน | ชื่อตอน 128x16
+//   chNNN.bin  u32 ตำแหน่ง x (หน้า+1) | หน้า PackBits ต่อกัน (คลายแล้วหน้าละ 1024 bytes = drawBitmap 128x64)
 //
-// secrets.h (เพิ่มเป็น #define - secrets.h เก่าที่มีแค่ LAMP_SECRET ยัง compile ได้ แค่ Sync ไม่ได้):
+// ที่เก็บ (~2MB) ใส่ได้ราว 9 ตอนยาว ~30,000 ตัวอักษร -> ไม่โหลดทุกตอน (2026-12-02 ผู้ใช้เลือก):
+//   - Sync = โหลด index + ตอนที่กำลังอ่านกับอีก 2 ตอนถัดไป + ลบตอนที่เก็บไว้แต่ใน repo แก้แล้ว (crc ไม่ตรง)
+//   - เปิดตอนที่ไม่มีในเครื่อง / อ่านข้ามไปตอนถัดไป = ต่อ WiFi โหลดให้เอง
+//   - ที่เต็ม = ลบตอนที่อยู่ห่างจากตอนที่กำลังอ่านมากที่สุด (ตอนก่อนหน้าโดนก่อน)
+//
+// secrets.h (#define - secrets.h เก่าที่มีแค่ LAMP_SECRET ยัง compile ได้ แค่โหลดไม่ได้):
 //   WIFI_SSID_1 / WIFI_PASS_1 (+ _2 ไม่บังคับ), GITHUB_TOKEN (fine-grained, Contents: Read-only),
 //   NOVEL_OWNER, NOVEL_REPO, NOVEL_BRANCH (ปกติ "pages")
 
@@ -46,15 +51,17 @@
 
 const int NOVEL_STRIP_BYTES = 256;  // 128x16
 const int NOVEL_PAGE_BYTES = 1024;  // 128x64
-const int NOVEL_ENTRY_BYTES = 8 + NOVEL_STRIP_BYTES;
+const int NOVEL_ENTRY_BYTES = 12 + NOVEL_STRIP_BYTES;
 const int NOVEL_HEADER_BYTES = 8 + NOVEL_STRIP_BYTES;
+const int NOVEL_AHEAD = 2;          // Sync เก็บตอนที่อ่านอยู่ + อีกกี่ตอนถัดไป
+const size_t NOVEL_FS_MARGIN = 24 * 1024; // เผื่อที่ว่าง LittleFS (metadata/ไฟล์ index)
 const char* NOVEL_DIR = "/novel";
 
 bool novelFsReady = false;
-uint8_t* novelIndex = nullptr; // index.bin ทั้งไฟล์ใน RAM (100 ตอน ~26KB)
+uint8_t* novelIndex = nullptr; // index.bin ทั้งไฟล์ใน RAM (100 ตอน ~27KB)
 int novelChapterCount = 0;
 uint8_t novelPage[NOVEL_PAGE_BYTES];
-Preferences novelPrefs;        // namespace "novel": lastCh, lastPg, p<ตอน>
+Preferences novelPrefs;        // namespace "novel": lastCh, lastPg, p<ตอน> = ที่คั่น, c<ตอน> = crc ของตอนที่เก็บไว้
 
 // ---------------------------------------------------------------- index
 uint16_t novelU16(const uint8_t* p) { return p[0] | (p[1] << 8); }
@@ -62,7 +69,8 @@ uint32_t novelU32(const uint8_t* p) { return p[0] | (p[1] << 8) | (p[2] << 16) |
 const uint8_t* novelEntry(int ch) { return novelIndex + NOVEL_HEADER_BYTES + ch * NOVEL_ENTRY_BYTES; }
 int novelPages(int ch) { return novelU16(novelEntry(ch)); }
 uint32_t novelCrc(int ch) { return novelU32(novelEntry(ch) + 4); }
-const uint8_t* novelTitle(int ch) { return novelEntry(ch) + 8; }
+uint32_t novelSize(int ch) { return novelU32(novelEntry(ch) + 8); }
+const uint8_t* novelTitle(int ch) { return novelEntry(ch) + 12; }
 const uint8_t* novelBookTitle() { return novelIndex + 8; }
 
 String novelChapterPath(int ch) {
@@ -71,9 +79,28 @@ String novelChapterPath(int ch) {
   return String(buf);
 }
 
-/// ตรวจ index ในหน่วยความจำ: magic + ขนาดตรงกับจำนวนตอน
+String novelKey(char prefix, int ch) {
+  return String(prefix) + String(ch);
+}
+
+/// ตอนนี้อยู่ในเครื่องและตรงกับ index ปัจจุบันไหม (crc ที่บันทึกตอนโหลด + ขนาดไฟล์)
+bool novelCached(int ch) {
+  String path = novelChapterPath(ch);
+  if (!LittleFS.exists(path)) return false;
+  if (novelPrefs.getUInt(novelKey('c', ch).c_str(), 0) != novelCrc(ch)) return false;
+  File f = LittleFS.open(path, "r");
+  bool ok = f && f.size() == novelSize(ch);
+  f.close();
+  return ok;
+}
+
+void novelRemoveChapter(int ch) {
+  LittleFS.remove(novelChapterPath(ch));
+  novelPrefs.remove(novelKey('c', ch).c_str());
+}
+
 bool novelIndexValid(const uint8_t* data, size_t len, int& count) {
-  if (len < (size_t)NOVEL_HEADER_BYTES || memcmp(data, "NVL1", 4) != 0) return false;
+  if (len < (size_t)NOVEL_HEADER_BYTES || memcmp(data, "NVL2", 4) != 0) return false;
   count = data[4] | (data[5] << 8);
   return len == (size_t)(NOVEL_HEADER_BYTES + count * NOVEL_ENTRY_BYTES);
 }
@@ -104,35 +131,38 @@ bool novelLoadIndex() {
   return true;
 }
 
-// ---------------------------------------------------------------- Sync
+// ---------------------------------------------------------------- PackBits
+/// คลาย PackBits (ตรงกับ packbits() ใน render_pages.py): n 0..127 = คัดลอก n+1 bytes, n 129..255 = byte ถัดไปซ้ำ 257-n ครั้ง
+/// คืน false ถ้าข้อมูลเสีย (ไม่ครบ out_len พอดี) - กันอ่านเกิน buffer
+bool novelUnpack(const uint8_t* in, size_t in_len, uint8_t* out, size_t out_len) {
+  size_t i = 0, o = 0;
+  while (o < out_len) {
+    if (i >= in_len) return false;
+    uint8_t n = in[i++];
+    if (n < 128) {
+      size_t cnt = (size_t)n + 1;
+      if (i + cnt > in_len || o + cnt > out_len) return false;
+      memcpy(out + o, in + i, cnt);
+      i += cnt;
+      o += cnt;
+    } else if (n > 128) {
+      size_t cnt = 257 - (size_t)n;
+      if (i >= in_len || o + cnt > out_len) return false;
+      memset(out + o, in[i++], cnt);
+      o += cnt;
+    } // n == 128 ไม่ใช้ (ข้าม)
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------- ดาวน์โหลด
 bool novelConfigured() {
   return strlen(WIFI_SSID_1) > 0 && strlen(GITHUB_TOKEN) > 0 && strlen(NOVEL_OWNER) > 0 && strlen(NOVEL_REPO) > 0;
 }
 
-/// ดาวน์โหลดไฟล์จาก branch pages ผ่าน GitHub API (repo ส่วนตัวต้องใช้ token) -> เขียนลง LittleFS
-/// คืน HTTP status (200 = สำเร็จ) หรือค่าติดลบของ HTTPClient
-int novelFetch(HTTPClient& http, WiFiClientSecure& client, const char* name, const char* dest) {
-  String url = String("https://api.github.com/repos/") + NOVEL_OWNER + "/" + NOVEL_REPO + "/contents/" + name +
-               "?ref=" + NOVEL_BRANCH;
-  if (!http.begin(client, url)) return -1;
-  http.addHeader("Authorization", String("Bearer ") + GITHUB_TOKEN);
-  http.addHeader("Accept", "application/vnd.github.raw");
-  http.addHeader("X-GitHub-Api-Version", "2022-11-28");
-  http.setUserAgent("PocketGadget-Reader");
-  int code = http.GET();
-  if (code == 200) {
-    File f = LittleFS.open(dest, "w");
-    if (!f) {
-      code = -2;
-    } else {
-      int written = http.writeToStream(&f);
-      f.close();
-      if (written < 0) code = written;
-    }
-  }
-  http.end();
-  return code;
-}
+// ช่วงที่ออนไลน์ (WiFi + TLS) - ใช้ซ้ำหลายไฟล์ ไม่ต้อง TLS handshake ใหม่ทุกไฟล์
+WiFiClientSecure* novelClient = nullptr;
+HTTPClient* novelHttp = nullptr;
 
 bool novelConnectWifi() {
   const char* ssids[] = {WIFI_SSID_1, WIFI_SSID_2};
@@ -156,111 +186,187 @@ bool novelConnectWifi() {
   return false;
 }
 
-void novelWifiOff() {
+void novelGoOffline() {
+  if (novelHttp) { novelHttp->end(); delete novelHttp; novelHttp = nullptr; }
+  if (novelClient) { delete novelClient; novelClient = nullptr; }
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
 }
 
-/// Sync: index ใหม่ -> โหลดเฉพาะตอนที่ crc เปลี่ยน/ยังไม่มี -> ลบตอนเกิน -> สลับ index
-void runNovelSync() {
+/// ต่อ WiFi + เตรียม HTTPS - แสดงข้อความ error บนจอเองถ้าไม่สำเร็จ
+bool novelGoOnline() {
+  if (novelHttp) return true;
   if (!novelConfigured()) {
-    showDisplayMessage("Sync: no settings", "fill secrets.h");
+    showDisplayMessage("Need internet", "fill secrets.h");
     delay(2000);
-    return;
+    return false;
   }
+  if (!novelConnectWifi()) {
+    showDisplayMessage("WiFi failed", "check secrets.h");
+    novelGoOffline();
+    delay(2000);
+    return false;
+  }
+  showDisplayMessage("Online", "getting time...");
+  configTime(0, 0, "pool.ntp.org", "time.google.com"); // TLS ตรวจวันหมดอายุใบรับรอง ต้องมีเวลาจริง
+  for (int i = 0; i < 50 && time(nullptr) < 1700000000; i++) delay(100);
+  novelClient = new WiFiClientSecure();
+  novelClient->setCACert(GITHUB_ROOT_CA);
+  novelHttp = new HTTPClient();
+  novelHttp->setReuse(true);
+  novelHttp->setTimeout(15000);
+  return true;
+}
+
+/// ดาวน์โหลดไฟล์จาก branch pages ผ่าน GitHub API (repo ส่วนตัวต้องใช้ token) -> เขียนลง LittleFS
+/// คืน HTTP status (200 = สำเร็จ) หรือค่าติดลบ
+int novelFetch(const char* name, const char* dest) {
+  if (!novelHttp) return -10;
+  String url = String("https://api.github.com/repos/") + NOVEL_OWNER + "/" + NOVEL_REPO + "/contents/" + name +
+               "?ref=" + NOVEL_BRANCH;
+  if (!novelHttp->begin(*novelClient, url)) return -1;
+  novelHttp->addHeader("Authorization", String("Bearer ") + GITHUB_TOKEN);
+  novelHttp->addHeader("Accept", "application/vnd.github.raw");
+  novelHttp->addHeader("X-GitHub-Api-Version", "2022-11-28");
+  novelHttp->setUserAgent("PocketGadget-Reader");
+  int code = novelHttp->GET();
+  if (code == 200) {
+    File f = LittleFS.open(dest, "w");
+    if (!f) {
+      code = -2;
+    } else {
+      int written = novelHttp->writeToStream(&f);
+      f.close();
+      if (written < 0) code = written;
+    }
+  }
+  novelHttp->end();
+  return code;
+}
+
+/// ทำที่ว่างให้พอ need bytes โดยลบตอนที่อยู่ห่างจาก keepCh มากที่สุด (ตอนก่อนหน้าโดนก่อน)
+/// ไม่ลบ keepCh..keepCh+NOVEL_AHEAD
+bool novelEnsureSpace(size_t need, int keepCh) {
+  while (LittleFS.totalBytes() - LittleFS.usedBytes() < need + NOVEL_FS_MARGIN) {
+    int victim = -1, worst = -1;
+    for (int ch = 0; ch < novelChapterCount + 50; ch++) {
+      if (ch >= keepCh && ch <= keepCh + NOVEL_AHEAD) continue;
+      if (!LittleFS.exists(novelChapterPath(ch))) continue;
+      int dist = (ch < keepCh) ? (keepCh - ch) * 2 + 1 : (ch - keepCh) * 2; // ตอนที่อ่านผ่านแล้วถูกลบก่อน
+      if (dist > worst) { worst = dist; victim = ch; }
+    }
+    if (victim < 0) return false;
+    Serial.printf("[Reader] ที่เต็ม - ลบตอน %d\n", victim + 1);
+    novelRemoveChapter(victim);
+  }
+  return true;
+}
+
+/// โหลดตอน ch (ต้องออนไลน์อยู่แล้ว) - คืน true ถ้าได้ไฟล์ครบตรงขนาด
+bool novelDownloadChapter(int ch, int keepCh) {
+  if (!novelEnsureSpace(novelSize(ch), keepCh)) {
+    showDisplayMessage("Storage full", "chapter too big?");
+    delay(1500);
+    return false;
+  }
+  char line2[24];
+  snprintf(line2, sizeof(line2), "chapter %d (%uKB)", ch + 1, (unsigned)(novelSize(ch) / 1024));
+  showDisplayMessage("Downloading", line2);
+  char name[16];
+  snprintf(name, sizeof(name), "ch%03d.bin", ch + 1);
+  String tmp = String(NOVEL_DIR) + "/tmp.bin";
+  int code = novelFetch(name, tmp.c_str());
+  File f = LittleFS.open(tmp, "r");
+  size_t got = f ? f.size() : 0;
+  f.close();
+  if (code != 200 || got != novelSize(ch)) {
+    Serial.printf("[Reader] โหลด %s ไม่สำเร็จ (code %d, %u/%u bytes)\n", name, code, (unsigned)got,
+                  (unsigned)novelSize(ch));
+    LittleFS.remove(tmp);
+    return false;
+  }
+  String path = novelChapterPath(ch);
+  LittleFS.remove(path);
+  LittleFS.rename(tmp, path);
+  novelPrefs.putUInt(novelKey('c', ch).c_str(), novelCrc(ch));
+  return true;
+}
+
+/// ให้ตอน ch พร้อมอ่าน: มีอยู่แล้วก็จบ ไม่มีก็ต่อเน็ตโหลด (แล้วตัดเน็ต)
+bool novelEnsureChapter(int ch) {
+  if (novelCached(ch)) return true;
+  if (!novelGoOnline()) return false;
+  bool ok = novelDownloadChapter(ch, ch);
+  novelGoOffline();
+  if (!ok) {
+    showDisplayMessage("Download failed", "see Serial");
+    delay(2000);
+  }
+  return ok;
+}
+
+/// Sync: index ใหม่ -> ลบตอนที่ repo แก้แล้ว -> โหลดตอนที่อ่านอยู่ + อีก NOVEL_AHEAD ตอน
+void runNovelSync() {
   if (!novelFsReady) {
     showDisplayMessage("Sync: no storage", "Partition=Custom?");
     delay(2000);
     return;
   }
-  if (!novelConnectWifi()) {
-    showDisplayMessage("WiFi failed", "check secrets.h");
-    novelWifiOff();
-    delay(2000);
-    return;
-  }
-  showDisplayMessage("Sync", "getting time...");
-  configTime(0, 0, "pool.ntp.org", "time.google.com"); // TLS ตรวจวันหมดอายุใบรับรอง ต้องมีเวลาจริง
-  for (int i = 0; i < 50 && time(nullptr) < 1700000000; i++) delay(100);
-
-  WiFiClientSecure client;
-  client.setCACert(GITHUB_ROOT_CA);
-  HTTPClient http;
-  http.setReuse(true); // ใช้การเชื่อมต่อเดิมต่อหลายไฟล์ ไม่ต้อง TLS handshake ใหม่ทุกไฟล์
-  http.setTimeout(15000);
+  if (!novelGoOnline()) return;
 
   showDisplayMessage("Sync", "index...");
   String newIndexPath = String(NOVEL_DIR) + "/index.new";
-  int code = novelFetch(http, client, "index.bin", newIndexPath.c_str());
-  if (code != 200) {
-    char msg[24];
-    snprintf(msg, sizeof(msg), "index error %d", code);
-    Serial.printf("[Reader] %s (401=token, 404=owner/repo/branch ผิด หรือยังไม่มี branch pages)\n", msg);
-    showDisplayMessage("Sync failed", msg);
-    novelWifiOff();
-    delay(2500);
-    return;
-  }
+  int code = novelFetch("index.bin", newIndexPath.c_str());
   size_t newLen = 0;
-  uint8_t* newIndex = novelReadFile(newIndexPath.c_str(), newLen);
+  uint8_t* newIndex = (code == 200) ? novelReadFile(newIndexPath.c_str(), newLen) : nullptr;
   int newCount = 0;
   if (!newIndex || !novelIndexValid(newIndex, newLen, newCount)) {
+    char msg[24];
+    if (code != 200) snprintf(msg, sizeof(msg), "index error %d", code);
+    else snprintf(msg, sizeof(msg), "bad index.bin");
+    Serial.printf("[Reader] %s (401=token, 404=owner/repo/branch ผิด หรือยังไม่มี branch pages)\n", msg);
     if (newIndex) free(newIndex);
-    showDisplayMessage("Sync failed", "bad index.bin");
-    novelWifiOff();
+    showDisplayMessage("Sync failed", msg);
+    novelGoOffline();
     delay(2500);
     return;
   }
-
-  int updated = 0, failed = 0;
-  for (int ch = 0; ch < newCount; ch++) {
-    const uint8_t* e = newIndex + NOVEL_HEADER_BYTES + ch * NOVEL_ENTRY_BYTES;
-    int pages = novelU16(e);
-    uint32_t crc = novelU32(e + 4);
-    String path = novelChapterPath(ch);
-    bool same = novelIndex && ch < novelChapterCount && novelCrc(ch) == crc && LittleFS.exists(path) &&
-                LittleFS.open(path, "r").size() == (size_t)pages * NOVEL_PAGE_BYTES;
-    if (same) continue;
-    char line2[24];
-    snprintf(line2, sizeof(line2), "chapter %d/%d", ch + 1, newCount);
-    showDisplayMessage("Sync", line2);
-    char name[16];
-    snprintf(name, sizeof(name), "ch%03d.bin", ch + 1);
-    String tmp = String(NOVEL_DIR) + "/tmp.bin";
-    int c = novelFetch(http, client, name, tmp.c_str());
-    if (c == 200) {
-      LittleFS.remove(path);
-      LittleFS.rename(tmp, path);
-      updated++;
-    } else {
-      Serial.printf("[Reader] โหลด %s ไม่สำเร็จ (%d)\n", name, c);
-      failed++;
-    }
-  }
-  // ตอนที่ถูกลบออกจาก repo
-  for (int ch = newCount; ch < 999; ch++) {
-    String path = novelChapterPath(ch);
-    if (!LittleFS.exists(path)) break;
-    LittleFS.remove(path);
-  }
+  // สลับเป็น index ใหม่ แล้วลบตอนที่เก็บไว้แต่ crc ไม่ตรง (repo แก้แล้ว) / ตอนที่ถูกลบออกจาก repo
   free(newIndex);
   String indexPath = String(NOVEL_DIR) + "/index.bin";
   LittleFS.remove(indexPath);
   LittleFS.rename(newIndexPath, indexPath);
   novelLoadIndex();
-  novelWifiOff();
+  int dropped = 0;
+  for (int ch = 0; ch < novelChapterCount + 50; ch++) {
+    if (!LittleFS.exists(novelChapterPath(ch))) continue;
+    if (ch >= novelChapterCount || !novelCached(ch)) {
+      novelRemoveChapter(ch);
+      dropped++;
+    }
+  }
+
+  int from = novelPrefs.getUShort("lastCh", 0);
+  if (from >= novelChapterCount) from = 0;
+  int got = 0, failed = 0;
+  for (int ch = from; ch < novelChapterCount && ch <= from + NOVEL_AHEAD; ch++) {
+    if (novelCached(ch)) continue;
+    if (novelDownloadChapter(ch, from)) got++;
+    else failed++;
+  }
+  novelGoOffline();
 
   char l1[24], l2[24];
-  snprintf(l1, sizeof(l1), "Synced %d chapters", newCount);
-  snprintf(l2, sizeof(l2), failed ? "%d updated, %d FAILED" : "%d updated", updated, failed);
-  Serial.printf("[Reader] %s, %s - LittleFS ใช้ %u/%u bytes\n", l1, l2, (unsigned)LittleFS.usedBytes(),
+  snprintf(l1, sizeof(l1), "%d chapters online", novelChapterCount);
+  if (failed) snprintf(l2, sizeof(l2), "+%d saved, %d FAILED", got, failed);
+  else snprintf(l2, sizeof(l2), "+%d saved, %d updated", got, dropped);
+  Serial.printf("[Reader] Sync: %s, %s - LittleFS %u/%u bytes\n", l1, l2, (unsigned)LittleFS.usedBytes(),
                 (unsigned)LittleFS.totalBytes());
   showDisplayMessage(l1, l2);
   delay(2000);
 }
 
 // ---------------------------------------------------------------- อ่าน
-/// วาดแถบ 128x16 (ชื่อตอน/ชื่อเรื่อง) - ไฮไลต์ = พื้นขาวตัวดำ
 void novelDrawStrip(int y, const uint8_t* strip, bool highlight) {
   if (highlight) {
     display.fillRect(0, y, 128, 16, SSD1306_WHITE);
@@ -270,31 +376,34 @@ void novelDrawStrip(int y, const uint8_t* strip, bool highlight) {
   }
 }
 
+/// อ่านหน้า page ของตอน ch ลง novelPage: ตารางตำแหน่ง 8 bytes + ข้อมูลหน้านั้น แล้วคลาย PackBits
 bool novelLoadPage(int ch, int page) {
+  static uint8_t packed[NOVEL_PAGE_BYTES * 2]; // PackBits แย่สุด ~1032 bytes ต่อหน้า
   File f = LittleFS.open(novelChapterPath(ch), "r");
   if (!f) return false;
-  bool ok = f.seek((size_t)page * NOVEL_PAGE_BYTES) && f.read(novelPage, NOVEL_PAGE_BYTES) == NOVEL_PAGE_BYTES;
+  uint8_t offs[8];
+  bool ok = f.seek((size_t)page * 4) && f.read(offs, 8) == 8;
+  uint32_t start = novelU32(offs), end = novelU32(offs + 4);
+  ok = ok && end > start && end - start <= sizeof(packed) && f.seek(start) &&
+       f.read(packed, end - start) == end - start;
   f.close();
-  return ok;
+  return ok && novelUnpack(packed, end - start, novelPage, NOVEL_PAGE_BYTES);
 }
 
 void novelSaveBookmark(int ch, int page) {
-  char key[8];
-  snprintf(key, sizeof(key), "p%d", ch);
-  novelPrefs.putUShort(key, page);
+  novelPrefs.putUShort(novelKey('p', ch).c_str(), page);
   novelPrefs.putUShort("lastCh", ch);
   novelPrefs.putUShort("lastPg", page);
 }
 
 int novelBookmark(int ch) {
-  char key[8];
-  snprintf(key, sizeof(key), "p%d", ch);
-  return novelPrefs.getUShort(key, 0);
+  return novelPrefs.getUShort(novelKey('p', ch).c_str(), 0);
 }
 
-/// หน้าอ่าน: < > เปลี่ยนหน้า (ข้ามตอนเอง), OK โชว์ตอน/หน้า 2 วิ, BACK กลับรายชื่อตอน
+/// หน้าอ่าน: < > เปลี่ยนหน้า (ข้ามตอนเอง - ตอนถัดไปไม่มีในเครื่องจะโหลดให้), OK โชว์ตอน/หน้า, BACK กลับ
 void runNovelRead(int ch, int page) {
   if (ch >= novelChapterCount) return;
+  if (!novelEnsureChapter(ch)) return;
   if (page >= novelPages(ch)) page = 0;
   waitButtonsReleased();
   bool dirty = true;
@@ -309,8 +418,8 @@ void runNovelRead(int ch, int page) {
       } else {
         display.setCursor(0, 24);
         display.setTextColor(SSD1306_WHITE);
-        display.println("Chapter not synced");
-        display.println("BACK > Sync");
+        display.println("Page read error");
+        display.println("BACK > Sync again");
       }
       if (millis() < overlayUntil) {
         display.fillRect(0, 54, 128, 10, SSD1306_BLACK);
@@ -329,9 +438,13 @@ void runNovelRead(int ch, int page) {
       if (page + 1 < novelPages(ch)) {
         page++;
       } else if (ch + 1 < novelChapterCount) {
-        ch++;
-        page = 0;
-        overlayUntil = millis() + 1500; // ขึ้นตอนใหม่ -> บอกว่าตอนไหน
+        novelSaveBookmark(ch, page);
+        if (novelEnsureChapter(ch + 1)) {
+          ch++;
+          page = 0;
+          overlayUntil = millis() + 1500; // ขึ้นตอนใหม่ -> บอกว่าตอนไหน
+        }
+        waitButtonsReleased();
       } else {
         showDisplayMessage("The End", "(last page)");
         delay(1000);
@@ -343,9 +456,13 @@ void runNovelRead(int ch, int page) {
       if (page > 0) {
         page--;
       } else if (ch > 0) {
-        ch--;
-        page = novelPages(ch) - 1;
-        overlayUntil = millis() + 1500;
+        novelSaveBookmark(ch, page);
+        if (novelEnsureChapter(ch - 1)) {
+          ch--;
+          page = novelPages(ch) - 1;
+          overlayUntil = millis() + 1500;
+        }
+        waitButtonsReleased();
       }
       dirty = true;
       turns++;
@@ -354,7 +471,7 @@ void runNovelRead(int ch, int page) {
       overlayUntil = millis() + 2000;
       dirty = true;
     }
-    if (turns >= 5) { // เซฟที่คั่นทุก 5 หน้า + ตอนออก (ไม่เขียน flash ทุกหน้า)
+    if (turns >= 5) { // เซฟที่คั่นทุก 5 หน้า + ตอนออก/ข้ามตอน (ไม่เขียน flash ทุกหน้า)
       novelSaveBookmark(ch, page);
       turns = 0;
     }
@@ -367,6 +484,7 @@ void runNovelRead(int ch, int page) {
 }
 
 /// หน้าแรกของ Reader: ชื่อเรื่อง + [Continue, Sync, ตอน 1..N] (3 แถวต่อจอ)
+/// ตอนที่เก็บไว้ในเครื่องแล้ว (อ่านได้ไม่ต้องใช้เน็ต) มีจุดเล็กมุมขวา
 void runReader() {
   if (!novelFsReady) {
     novelFsReady = LittleFS.begin(true); // ครั้งแรกจะ format เอง (~ไม่กี่วินาที)
@@ -402,7 +520,12 @@ void runReader() {
         int y = 16 + r * 16;
         bool hl = (i == cursor);
         if (i >= 2) {
-          novelDrawStrip(y, novelTitle(i - 2), hl);
+          int ch = i - 2;
+          novelDrawStrip(y, novelTitle(ch), hl);
+          if (novelCached(ch)) { // จุด = อ่านออฟไลน์ได้
+            display.fillRect(123, y + 6, 4, 4, hl ? SSD1306_WHITE : SSD1306_BLACK);
+            display.fillRect(124, y + 7, 2, 2, hl ? SSD1306_BLACK : SSD1306_WHITE);
+          }
           continue;
         }
         if (hl) display.fillRect(0, y, 128, 16, SSD1306_WHITE);

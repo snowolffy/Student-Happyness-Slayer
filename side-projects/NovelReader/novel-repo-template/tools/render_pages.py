@@ -4,12 +4,17 @@
 ESP32 วาดภาษาไทยเองไม่ได้ (ไม่มีฟอนต์ไทย + สระ/วรรณยุกต์ต้องซ้อนให้ถูก) จึงวาดเป็นภาพไว้ก่อนที่นี่
 ด้วย Pillow + libraqm (จัดวางอักษรไทยถูกต้อง) + pythainlp (ตัดคำไทยตอนขึ้นบรรทัดใหม่)
 
-อินพุต:  chapters/*.txt   (เรียงตามชื่อไฟล์ - บรรทัดแรก = ชื่อตอน, ที่เหลือ = เนื้อหา, บรรทัดว่าง = ขึ้นย่อหน้า)
+อินพุต:  chapters/*.md หรือ *.txt  (เรียงตามชื่อไฟล์ - บรรทัดแรก = ชื่อตอน, บรรทัดว่าง = ขึ้นย่อหน้า)
+           .md รองรับ: "# ชื่อตอน", **ตัวหนา**, *ตัวเอียง* (แสดงเป็นตัวปกติ - ไทยไม่มีตัวเอียง),
+                       "> ..." = กล่องข้อความ/แชท (ย่อหน้าเข้า + เส้นซ้าย), "* * *" / "---" = ตัดฉาก,
+                       ขึ้นบรรทัดใหม่ในย่อหน้าเดียวกัน = ขึ้นบรรทัดใหม่จริง (ชื่อคนส่ง + ข้อความ)
+           .txt: ข้อความล้วน บรรทัดในย่อหน้าเดียวกันต่อกันเป็นย่อหน้าเดียว
          book.txt         (ไม่บังคับ - บรรทัดแรก = ชื่อเรื่อง)
          render.conf      (ไม่บังคับ - ฟอนต์/ขนาด/บรรทัดต่อหน้า ดูคำอธิบายในไฟล์)
 เอาต์พุต: out/index.bin    รายชื่อตอน (ดูรูปแบบใน write_index)
-         out/chNNN.bin    แต่ละตอน = หน้าต่อกัน หน้าละ 1024 bytes (128x64, 1 bit/pixel, แถวละ 16 bytes,
-                          บิตซ้ายสุด = MSB, 1 = สว่าง) = รูปแบบเดียวกับ Adafruit_GFX::drawBitmap
+         out/chNNN.bin    แต่ละตอน (ดูรูปแบบใน pack_chapter) - หน้าละ 128x64 1 bit/pixel (แถวละ 16 bytes,
+                          บิตซ้ายสุด = MSB, 1 = สว่าง = รูปแบบ Adafruit_GFX::drawBitmap) บีบด้วย PackBits
+                          (ตอนจริง ~30,000 ตัวอักษร: 453KB -> 219KB) บอร์ดคลายทีละหน้าตอนอ่าน
          out/preview/     ภาพ PNG ขยาย 3 เท่าของทุกหน้า ไว้ดูบนคอม (ESP32 ไม่ได้ใช้)
 
 ใช้: python tools/render_pages.py [--preview]
@@ -39,6 +44,7 @@ DEFAULTS = {
     "top": "auto",           # auto = ยกบรรทัดแรกขึ้นให้วรรณยุกต์บนสุดชิดขอบจอพอดี
     "mode": "mono",          # mono = ขาวดำล้วน (FreeType), gray = วาดเทาแล้วตัดที่ threshold (เส้นหนาขึ้น)
     "threshold": "110",      # ใช้กับ mode = gray เท่านั้น (ต่ำ = เส้นหนา)
+    "paragraph": "gap",      # gap = เว้นบรรทัดว่างคั่นย่อหน้า, indent = ย่อหน้าเข้าแทน (ประหยัด ~15% หน้า)
 }
 # ใช้วัดว่าวรรณยุกต์ซ้อนสระบนสูงสุดอยู่ตรงไหน (ตั้งค่า top อัตโนมัติ)
 TALLEST_STACK = "ปั้ฟื้ฝั่งกั๊ก"
@@ -64,6 +70,13 @@ class Config:
             sys.exit("Pillow ไม่มี libraqm - วาดภาษาไทยไม่ถูก (สระ/วรรณยุกต์จะซ้อนผิด) ติดตั้ง libraqm แล้วลองใหม่")
         self.size = int(v["size"])
         self.font = ImageFont.truetype(font_path, self.size, layout_engine=ImageFont.Layout.RAQM)
+        # ตัวหนา: ฟอนต์ variable (เช่น Noto Sans Thai) มีน้ำหนัก Bold ในตัว - ไม่มีก็วาดซ้ำเลื่อน 1px แทน
+        self.font_bold = ImageFont.truetype(font_path, self.size, layout_engine=ImageFont.Layout.RAQM)
+        self.fake_bold = False
+        try:
+            self.font_bold.set_variation_by_name("Bold")
+        except Exception:
+            self.fake_bold = True
         self.pitch = int(v["line_pitch"])
         self.lines = int(v["lines_per_page"])
         self.top = -self.font.getbbox(TALLEST_STACK)[1] if v["top"] == "auto" else int(v["top"])
@@ -71,11 +84,14 @@ class Config:
         if self.mode not in ("mono", "gray"):
             sys.exit("render.conf: mode ต้องเป็น mono หรือ gray")
         self.threshold = int(v["threshold"])
+        self.paragraph = v["paragraph"]
+        if self.paragraph not in ("gap", "indent"):
+            sys.exit("render.conf: paragraph ต้องเป็น gap หรือ indent")
         self.font_path = font_path
 
     def describe(self):
         return (f"{os.path.basename(self.font_path)} {self.size}px, {self.lines} บรรทัด/หน้า "
-                f"(ระยะ {self.pitch}px, top {self.top}), {self.mode}")
+                f"(ระยะ {self.pitch}px, top {self.top}), {self.mode}, ย่อหน้า {self.paragraph}")
 
     def new_canvas(self, w, h):
         return Image.new("1" if self.mode == "mono" else "L", (w, h), 0)
@@ -88,22 +104,43 @@ class Config:
 
 # ห้ามขึ้นต้นบรรทัด (ติดไปกับคำก่อนหน้าเสมอ)
 NO_LINE_START = set("ๆฯ.,!?:;)]}”’…")
+QUOTE_INDENT = 5    # กล่องข้อความ "> ..." ย่อหน้าเข้า (px) + เส้นแนวตั้งที่ x=1
+SCENE_BREAK = re.compile(r"^(\*\s*\*\s*\*[\s*]*|-{3,}|_{3,}|#{1,}\s*#\s*#\s*)$")
+
+
+class Line:
+    """1 บรรทัดบนจอ: runs = [(ข้อความ, ตัวหนา?)], indent = ย่อหน้าเข้า px, bar = เส้นกล่องข้อความ, center = กึ่งกลาง"""
+
+    def __init__(self, runs=None, indent=0, bar=False, center=False):
+        self.runs = runs or []
+        self.indent = indent
+        self.bar = bar
+        self.center = center
+
+    def blank(self):
+        return not any(t.strip() for t, _ in self.runs)
 
 
 def tokens(text):
-    """ตัดคำ แล้วรวม ๆ / วรรคตอนเข้ากับคำก่อนหน้า กันขึ้นต้นบรรทัด"""
+    """ตัดคำ แล้วรวม ๆ / วรรคตอนเข้ากับคำก่อนหน้า กันขึ้นต้นบรรทัด
+    ("เรื่อย ๆ" แบบเว้นวรรคก่อน ๆ ก็ติดไปด้วย)"""
     out = []
     for w in word_tokenize(text, engine="newmm", keep_whitespace=True):
-        if out and w and (w[0] in NO_LINE_START) and not out[-1].isspace():
-            out[-1] += w
-        else:
-            out.append(w)
+        if out and w and w[0] in NO_LINE_START:
+            if not out[-1].isspace():
+                out[-1] += w
+                continue
+            if w[0] in "ๆฯ" and len(out) >= 2:
+                space = out.pop()  # แยกบรรทัดนี้ออกมาก่อน - out[-2] += out.pop() จะชี้ผิดตัวหลัง pop
+                out[-1] += space + w
+                continue
+        out.append(w)
     return out
 
 
 def split_long(word, font, maxw):
     """คำเดียวยาวเกินบรรทัด (เช่น URL) -> หั่นตามกลุ่มอักษร ไม่แยกสระ/วรรณยุกต์ออกจากพยัญชนะ"""
-    clusters = re.findall(r".[ัิ-ฺ็-๎]*", word)
+    clusters = re.findall(r".[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]*", word)
     parts, cur = [], ""
     for c in clusters:
         if cur and font.getlength(cur + c) > maxw:
@@ -116,53 +153,189 @@ def split_long(word, font, maxw):
     return parts
 
 
-def wrap_paragraph(text, font, maxw):
-    lines, cur = [], ""
-    for w in tokens(text):
+INLINE = re.compile(r"\*\*(.+?)\*\*|__(.+?)__|(?<![\w*])\*(?=\S)(.+?)(?<=\S)\*(?![\w*])")
+
+
+def parse_inline(text):
+    """markdown ในบรรทัด -> [(ข้อความ, ตัวหนา?)] - ตัวเอียงแสดงเป็นตัวปกติ, * ที่ไม่มีคู่ตัดทิ้ง"""
+    runs, pos = [], 0
+    for m in INLINE.finditer(text):
+        if m.start() > pos:
+            runs.append((text[pos:m.start()], False))
+        if m.group(1) is not None or m.group(2) is not None:
+            runs.append((m.group(1) or m.group(2), True))
+        else:
+            runs.append((m.group(3), False))
+        pos = m.end()
+    runs.append((text[pos:], False))
+    cleaned = []
+    for t, b in runs:
+        t = re.sub(r"(^|\s)\*+(?=\S)|(?<=\S)\*+($|\s)", r"\1\2", t)  # *ตัวเอียงที่ไม่ปิดในบรรทัด
+        t = t.replace("\\*", "*")
+        if t:
+            cleaned.append((t, b))
+    return cleaned
+
+
+PARA_INDENT = 10    # paragraph = indent: บรรทัดแรกของย่อหน้าเลื่อนเข้า (px)
+
+
+def layout_runs(runs, cfg, indent=0, bar=False, first_indent=0):
+    """ตัดบรรทัดข้อความหลายสไตล์ให้พอดีจอ (first_indent = เลื่อนเฉพาะบรรทัดแรกเพิ่ม)"""
+    maxw = W - LEFT * 2 - indent - first_indent
+    toks = []
+    for text, bold in runs:
+        toks.extend((w, bold) for w in tokens(text))
+    lines, cur, curw = [], [], 0.0
+
+    def flush():
+        while cur and cur[-1][0].isspace():
+            cur.pop()
+        if cur:
+            merged = []
+            for w, b in cur:
+                if merged and merged[-1][1] == b:
+                    merged[-1] = (merged[-1][0] + w, b)
+                else:
+                    merged.append((w, b))
+            lines.append(Line(merged, indent + (first_indent if not lines else 0), bar))
+
+    for w, b in toks:
+        font = cfg.font_bold if b else cfg.font
         if not cur and w.isspace():
             continue  # ไม่ขึ้นบรรทัดด้วยช่องว่าง
-        if font.getlength(cur + w) <= maxw:
-            cur += w
+        ww = font.getlength(w) + (1 if b and cfg.fake_bold else 0)
+        if curw + ww <= maxw:
+            cur.append((w, b))
+            curw += ww
             continue
-        if cur.strip():
-            lines.append(cur.rstrip())
-        cur = "" if w.isspace() else w
-        if cur and font.getlength(cur) > maxw:
-            pieces = split_long(cur, font, maxw)
-            lines.extend(pieces[:-1])
-            cur = pieces[-1]
-    if cur.strip():
-        lines.append(cur.rstrip())
+        flush()
+        maxw = W - LEFT * 2 - indent  # บรรทัดถัดไปไม่มี first_indent แล้ว
+        cur, curw = [], 0.0
+        if w.isspace():
+            continue
+        if ww > maxw:
+            pieces = split_long(w, font, maxw)
+            for piece in pieces[:-1]:
+                lines.append(Line([(piece, b)], indent, bar))
+            w = pieces[-1]
+            ww = font.getlength(w)
+        cur, curw = [(w, b)], ww
+    flush()
     return lines
 
 
-def text_to_lines(body, font):
-    lines = []
-    paragraphs = re.split(r"\n\s*\n", body.strip())
-    for i, para in enumerate(paragraphs):
-        para = " ".join(l.strip() for l in para.splitlines() if l.strip())
-        if not para:
-            continue
-        if i > 0:
-            lines.append("")  # บรรทัดว่างคั่นย่อหน้า
-        lines.extend(wrap_paragraph(para, font, W - LEFT * 2))
-    return lines
+def md_blocks(body):
+    """แยกเนื้อหา .md เป็นก้อน: ("para", [บรรทัด]), ("quote", [บรรทัด]), ("break", None), ("heading", ข้อความ)"""
+    blocks = []
+    for chunk in re.split(r"\n\s*\n", body.strip("\n")):
+        group_kind, group = None, []
+        for raw in chunk.splitlines():
+            line = raw.rstrip()
+            if not line.strip():
+                continue
+            stripped = line.strip()
+            if SCENE_BREAK.match(stripped):
+                kind = "break"
+            elif stripped.startswith(">"):
+                kind = "quote"
+            elif re.match(r"^#{1,6}\s", stripped):
+                kind = "heading"
+            else:
+                kind = "para"
+            if kind in ("break", "heading") or kind != group_kind:
+                if group:
+                    blocks.append((group_kind, group))
+                group_kind, group = kind, []
+            if kind == "break":
+                blocks.append(("break", None))
+                group_kind = None
+            elif kind == "heading":
+                blocks.append(("heading", re.sub(r"^#{1,6}\s*", "", stripped)))
+                group_kind = None
+            elif kind == "quote":
+                group.append(re.sub(r"^>\s?", "", stripped))
+            else:
+                group.append(stripped)
+        if group:
+            blocks.append((group_kind, group))
+    # quote ที่อยู่ติดกันข้ามบรรทัดว่าง = กล่องเดียวกัน
+    merged = []
+    for kind, data in blocks:
+        if kind == "quote" and merged and merged[-1][0] == "quote":
+            merged[-1][1].append("")
+            merged[-1][1].extend(data)
+        else:
+            merged.append((kind, data))
+    return merged
+
+
+def chapter_lines(title, body, is_md, cfg):
+    """เนื้อหา 1 ตอน -> รายการ Line (เริ่มด้วยชื่อตอนตัวหนา)"""
+    out = layout_runs([(title, True)], cfg)
+
+    indent_mode = cfg.paragraph == "indent"
+
+    def gap(bar=False, para=False):
+        # indent mode: ย่อหน้าธรรมดาต่อกันไม่เว้นบรรทัด (เว้นเฉพาะรอบแชท/ตัดฉาก/หัวข้อ)
+        if indent_mode and para:
+            return
+        if out and not out[-1].blank():
+            out.append(Line(bar=bar))
+
+    if not is_md:
+        for para in re.split(r"\n\s*\n", body.strip()):
+            text = " ".join(l.strip() for l in para.splitlines() if l.strip())
+            if text:
+                gap(para=len(out) > 1)
+                out.extend(layout_runs([(text, False)], cfg, first_indent=PARA_INDENT if indent_mode else 0))
+        return out
+
+    prev = None
+    for kind, data in md_blocks(body):
+        gap(para=(kind == "para" and prev == "para"))
+        prev = kind
+        if kind == "break":
+            out.append(Line([("* * *", False)], center=True))
+        elif kind == "heading":
+            out.extend(layout_runs(parse_inline(data) and [(t, True) for t, _ in parse_inline(data)], cfg))
+        elif kind == "para":
+            for k, src in enumerate(data):  # ขึ้นบรรทัดใหม่ในย่อหน้า = ขึ้นบรรทัดใหม่จริง
+                fi = PARA_INDENT if indent_mode and k == 0 else 0
+                out.extend(layout_runs(parse_inline(src), cfg, first_indent=fi))
+        else:  # quote
+            for src in data:
+                if not src.strip():
+                    gap(bar=True)
+                    continue
+                out.extend(layout_runs(parse_inline(src), cfg, QUOTE_INDENT, bar=True))
+    return out
 
 
 def render_lines(lines, cfg):
     pages = []
+    fill = 255 if cfg.mode == "gray" else 1
     i = 0
     while i < len(lines):
-        chunk = lines[i:i + cfg.lines]
-        while chunk and chunk[0] == "":  # ไม่เริ่มหน้าด้วยบรรทัดว่าง
+        while i < len(lines) and lines[i].blank() and not lines[i].bar:  # ไม่เริ่มหน้าด้วยบรรทัดว่าง
             i += 1
-            chunk = lines[i:i + cfg.lines]
+        chunk = lines[i:i + cfg.lines]
         if not chunk:
             break
         img = cfg.new_canvas(W, H)
         d = ImageDraw.Draw(img)
         for n, line in enumerate(chunk):
-            d.text((LEFT, cfg.top + n * cfg.pitch), line, font=cfg.font, fill=255 if cfg.mode == "gray" else 1)
+            y = cfg.top + n * cfg.pitch
+            if line.bar:
+                d.line([(1, n * cfg.pitch + 1), (1, n * cfg.pitch + cfg.pitch - 2)], fill=fill)
+            width = sum((cfg.font_bold if b else cfg.font).getlength(t) for t, b in line.runs)
+            x = (W - width) / 2 if line.center else LEFT + line.indent
+            for text, bold in line.runs:
+                font = cfg.font_bold if bold else cfg.font
+                d.text((x, y), text, font=font, fill=fill)
+                if bold and cfg.fake_bold:
+                    d.text((x + 1, y), text, font=font, fill=fill)
+                x += font.getlength(text)
         pages.append(cfg.finish(img))
         i += cfg.lines
     return pages
@@ -181,15 +354,67 @@ def render_strip(text, cfg):
     return cfg.finish(img)
 
 
+def packbits(data):
+    """PackBits: n = 0..127 -> n+1 bytes ตามมาตรงๆ, n = 129..255 -> byte ถัดไปซ้ำ 257-n ครั้ง (2-128)
+    (ตัวคลายใน reader.h: novelUnpack)"""
+    out = bytearray()
+    i = 0
+    while i < len(data):
+        j = i
+        while j < len(data) and j - i < 128 and data[j] == data[i]:
+            j += 1
+        if j - i >= 3:
+            out += bytes([257 - (j - i), data[i]])
+            i = j
+            continue
+        lit = bytearray()
+        while i < len(data) and len(lit) < 128:
+            if i + 2 < len(data) and data[i] == data[i + 1] == data[i + 2]:
+                break
+            lit.append(data[i])
+            i += 1
+        out += bytes([len(lit) - 1]) + lit
+    return bytes(out)
+
+
+def unpackbits(data, size):
+    out = bytearray()
+    i = 0
+    while len(out) < size:
+        n = data[i]
+        i += 1
+        if n < 128:
+            out += data[i:i + n + 1]
+            i += n + 1
+        else:
+            out += bytes([data[i]]) * (257 - n)
+            i += 1
+    return bytes(out)
+
+
+def pack_chapter(pages):
+    """chNNN.bin: u32 ตำแหน่ง x (จำนวนหน้า + 1) นับจากต้นไฟล์ | หน้า PackBits ต่อกัน
+       หน้า i อยู่ที่ [off[i], off[i+1]) คลายแล้วได้ 1024 bytes - บอร์ดอ่านแค่ตาราง 8 bytes + หน้านั้น"""
+    blobs = [packbits(p.tobytes()) for p in pages]
+    for p, b in zip(pages, blobs):  # กันพลาด: คลายกลับต้องได้ภาพเดิมทุกหน้า
+        assert unpackbits(b, 1024) == p.tobytes()
+    offs, pos = [], 4 * (len(blobs) + 1)
+    for b in blobs:
+        offs.append(pos)
+        pos += len(b)
+    offs.append(pos)
+    return struct.pack(f"<{len(offs)}I", *offs) + b"".join(blobs)
+
+
 def write_index(path, book_title_img, chapters):
     """index.bin (little endian):
-         "NVL1" | u16 จำนวนตอน | u16 0 | ชื่อเรื่อง 128x16 (256 bytes)
-         ต่อตอน: u16 จำนวนหน้า | u16 0 | u32 crc32 ของ chNNN.bin | ชื่อตอน 128x16 (256 bytes)
-       ESP32 ใช้ crc32 ดูว่าตอนไหนเปลี่ยน จะได้โหลดเฉพาะตอนนั้น"""
+         "NVL2" | u16 จำนวนตอน | u16 0 | ชื่อเรื่อง 128x16 (256 bytes)
+         ต่อตอน: u16 จำนวนหน้า | u16 0 | u32 crc32 ของ chNNN.bin | u32 ขนาดไฟล์ | ชื่อตอน 128x16 (256 bytes)
+       บอร์ดใช้ crc32 ดูว่าตอนที่เก็บไว้เก่าไหม, ขนาดไฟล์ไว้เช็คว่าโหลดครบ/ที่พอ"""
     with open(path, "wb") as f:
-        f.write(b"NVL1" + struct.pack("<HH", len(chapters), 0) + book_title_img.tobytes())
-        for pages, crc, title_img in chapters:
-            f.write(struct.pack("<HHI", pages, 0, crc) + title_img.tobytes())
+        f.write(b"NVL2" + struct.pack("<HH", len(chapters), 0) + book_title_img.tobytes())
+        for pages, crc, size, title_img in chapters:
+            f.write(struct.pack("<HHII", pages, 0, crc, size) + title_img.tobytes())
 
 
 def main():
@@ -200,12 +425,12 @@ def main():
     a = ap.parse_args()
 
     cfg = Config(a.src)
-    font = cfg.font
     print(cfg.describe())
     os.makedirs(a.out, exist_ok=True)
-    files = sorted(glob.glob(os.path.join(a.src, "chapters", "*.txt")))
+    files = sorted(glob.glob(os.path.join(a.src, "chapters", "*.txt")) +
+                   glob.glob(os.path.join(a.src, "chapters", "*.md")))
     if not files:
-        sys.exit("ไม่เจอไฟล์ใน chapters/*.txt")
+        sys.exit("ไม่เจอไฟล์ใน chapters/ (*.md หรือ *.txt)")
 
     book_title = "นิยาย"
     book_file = os.path.join(a.src, "book.txt")
@@ -217,16 +442,21 @@ def main():
     for n, path in enumerate(files, 1):
         with open(path, encoding="utf-8-sig") as f:
             raw = f.read().replace("\r\n", "\n")
+        is_md = path.lower().endswith(".md")
+        raw = raw.lstrip("\n")
         title, _, body = raw.partition("\n")
-        pages = render_lines(text_to_lines(body, font), cfg)
+        title = title.strip()
+        if is_md:
+            title = "".join(t for t, _ in parse_inline(re.sub(r"^#{1,6}\s*", "", title)))
+        pages = render_lines(chapter_lines(title, body, is_md, cfg), cfg)
         if not pages:
             pages = [Image.new("1", (W, H), 0)]
-        data = b"".join(p.tobytes() for p in pages)
+        data = pack_chapter(pages)
         with open(os.path.join(a.out, f"ch{n:03d}.bin"), "wb") as f:
             f.write(data)
         crc = binascii.crc32(data) & 0xFFFFFFFF
-        chapters.append((len(pages), crc, render_strip(title, cfg)))
-        print(f"ch{n:03d}: {title.strip()} - {len(pages)} หน้า")
+        chapters.append((len(pages), crc, len(data), render_strip(title, cfg)))
+        print(f"ch{n:03d}: {title.strip()} - {len(pages)} หน้า, {len(data) // 1024}KB")
         if a.preview:
             pdir = os.path.join(a.out, "preview")
             os.makedirs(pdir, exist_ok=True)
@@ -235,7 +465,8 @@ def main():
 
     write_index(os.path.join(a.out, "index.bin"), render_strip(book_title, cfg), chapters)
     total = sum(c[0] for c in chapters)
-    print(f"รวม {len(chapters)} ตอน {total} หน้า ({total} KB) -> {a.out}/")
+    size = sum(c[2] for c in chapters)
+    print(f"รวม {len(chapters)} ตอน {total} หน้า ({size // 1024} KB) -> {a.out}/")
 
 
 if __name__ == "__main__":
