@@ -1,13 +1,6 @@
-// ไฟตั้งโต๊ะแตะบัตร v4: OTA + Master card + รีโมท ESP-NOW + Cloud MQTT (HiveMQ Cloud)
+// ไฟตั้งโต๊ะแตะบัตร v3: OTA + Master card + รีโมท ESP-NOW (BtMusicPlayer โหมด Lamp)
 // บอร์ด: NodeMCU 1.0 (ESP-12E) + RC522 + Relay
-// ไลบรารี: MFRC522 (GithubCommunity), PubSubClient (Nick O'Leary) — ที่เหลือมากับ ESP8266 core อยู่แล้ว
-//
-// v4 (2026-12-02): เพิ่ม Cloud MQTT ให้รีโมท (PocketGadget) สั่งจากนอกบ้านได้ - ใช้ ESP-NOW ก่อน ไม่ตอบค่อยไป Cloud
-//   topic (MQTT_TOPIC = "home/lamp"):  home/lamp/set   <- รับ ON / OFF / TOGGLE
-//                                       home/lamp/state -> ส่ง ON / OFF (retained = เปิดแอปมาเห็นสถานะล่าสุดเลย)
-//                                       home/lamp/online-> 1 ตอนต่อ, 0 ตอนหลุด (LWT)
-//   ใส่ MQTT_HOST เป็น "" ใน secrets.h = ปิด Cloud (ทำงานแบบ v3 ทุกอย่าง)
-//   TLS ตรวจใบรับรองจริง (cloud_ca.h) - BearSSL ต้องรู้เวลาจริงก่อน จึงดึงเวลาจาก NTP ก่อนต่อ Cloud
+// ไลบรารี: MFRC522 (GithubCommunity) — ที่เหลือมากับ ESP8266 core อยู่แล้ว
 //
 // v3 (2026-12-01): เพิ่มรับคำสั่งจากรีโมท ESP32 ผ่าน ESP-NOW + ย้ายค่าลับไป secrets.h
 //   ส่วนบัตร/บัตรแม่/OTA/EEPROM เหมือน v2 ทุกอย่าง
@@ -41,11 +34,7 @@
 #include <SPI.h>
 #include <MFRC522.h>
 #include <espnow.h>
-#include <WiFiClientSecure.h>
-#include <PubSubClient.h>
-#include <time.h>
-#include "secrets.h"        // WIFI_SSID, WIFI_PASS, OTA_PASSWORD, MASTER_UID, LAMP_SECRET, REMOTE_MAC, MQTT_*
-#include "cloud_ca.h"       // ISRG Root X1 (ต้องเหมือนสำเนาใน PocketGadget)
+#include "secrets.h"        // WIFI_SSID, WIFI_PASS, OTA_PASSWORD, MASTER_UID, LAMP_SECRET, REMOTE_MAC
 #include "lamp_protocol.h"  // ต้องเหมือนสำเนาใน BtMusicPlayer
 
 // ===================== ตั้งค่าตรงนี้ =====================
@@ -91,21 +80,6 @@ bool hasRemote = false; // เคยมีรีโมทคุยด้วย -
 
 void sendStateTo(const uint8_t* mac);
 
-// ---------- Cloud MQTT ----------
-BearSSL::WiFiClientSecure tlsClient;
-BearSSL::X509List cloudCa(CLOUD_ROOT_CA);
-PubSubClient mqtt(tlsClient);
-bool cloudEnabled() { return MQTT_HOST[0] != '\0'; }
-String topicSet, topicState, topicOnline;
-bool timeSynced = false;
-bool tlsPrepared = false;
-unsigned long lastMqttAttempt = 0;
-volatile int cloudCmdPending = -1; // 0 OFF, 1 ON, 2 TOGGLE - ตั้งใน callback แล้วทำใน loop
-
-void publishState() {
-  if (mqtt.connected()) mqtt.publish(topicState.c_str(), lampOn ? "ON" : "OFF", true);
-}
-
 // ---------- รีเลย์ ----------
 void setRelay(bool on) {
   bool level = RELAY_ACTIVE_HIGH ? on : !on;
@@ -117,7 +91,6 @@ void setLamp(bool on) {
   lampOn = on;
   setRelay(lampOn);
   if (hasRemote) sendStateTo(lastRemoteMac);
-  publishState();
 }
 
 void blinkLamp(int times) {
@@ -294,71 +267,6 @@ void handleRemote() {
   sendStateTo(mac);
 }
 
-// ---------- Cloud MQTT ----------
-void onMqttMessage(char* topic, byte* payload, unsigned int len) {
-  String msg;
-  for (unsigned int i = 0; i < len; i++) msg += (char)payload[i];
-  msg.trim();
-  msg.toUpperCase();
-  if (msg == "ON") cloudCmdPending = 1;
-  else if (msg == "OFF") cloudCmdPending = 0;
-  else if (msg == "TOGGLE") cloudCmdPending = 2;
-}
-
-/// ต่อ Cloud ใหม่ทุก 10 วิถ้าหลุด - TLS handshake ของ ESP8266 ใช้ ~1-2 วิ ระหว่างนั้นบัตรจะช้านิดหน่อย
-void handleCloud() {
-  if (!cloudEnabled() || WiFi.status() != WL_CONNECTED) return;
-
-  if (!timeSynced) {
-    // BearSSL ตรวจวันหมดอายุใบรับรอง ต้องมีเวลาจริงก่อน (เรียก configTime ไว้ตอนต่อ WiFi แล้ว ใน handleOTA)
-    if (time(nullptr) < 1700000000) return;
-    timeSynced = true;
-    Serial.println("Cloud: ได้เวลาจาก NTP แล้ว");
-  }
-
-  if (!tlsPrepared) {
-    tlsClient.setTrustAnchors(&cloudCa);
-    // ลด buffer TLS ถ้า broker รองรับ (ประหยัด RAM ~20KB) - ไม่รองรับก็ใช้ขนาดปกติ
-    if (tlsClient.probeMaxFragmentLength(MQTT_HOST, MQTT_PORT, 1024)) {
-      tlsClient.setBufferSizes(1024, 1024);
-      Serial.println("Cloud: ใช้ TLS buffer 1KB");
-    }
-    mqtt.setServer(MQTT_HOST, MQTT_PORT);
-    mqtt.setCallback(onMqttMessage);
-    mqtt.setKeepAlive(60);
-    tlsPrepared = true;
-  }
-
-  if (!mqtt.connected()) {
-    if (millis() - lastMqttAttempt < 10000 && lastMqttAttempt != 0) return;
-    lastMqttAttempt = millis();
-    String clientId = "rfid-lamp-" + String(ESP.getChipId(), HEX);
-    Serial.print("Cloud: กำลังต่อ MQTT... ");
-    if (mqtt.connect(clientId.c_str(), MQTT_USER, MQTT_PASS, topicOnline.c_str(), 1, true, "0")) {
-      Serial.println("ต่อแล้ว");
-      mqtt.publish(topicOnline.c_str(), "1", true);
-      mqtt.subscribe(topicSet.c_str(), 1);
-      publishState();
-    } else {
-      Serial.printf("ไม่สำเร็จ (state %d) free heap %u\n", mqtt.state(), ESP.getFreeHeap());
-    }
-    return;
-  }
-
-  mqtt.loop();
-  if (cloudCmdPending >= 0) {
-    int cmd = cloudCmdPending;
-    cloudCmdPending = -1;
-    bool target = (cmd == 2) ? !lampOn : (cmd == 1);
-    if (target != lampOn) {
-      setLamp(target);
-      Serial.println(lampOn ? "-> เปิดไฟ (Cloud)" : "-> ปิดไฟ (Cloud)");
-    } else {
-      publishState(); // สถานะเดิมอยู่แล้ว - ตอบกลับให้ผู้สั่งรู้ว่าได้รับ
-    }
-  }
-}
-
 // ---------- WiFi / OTA ----------
 void handleOTA() {
   if (!otaStarted && WiFi.status() == WL_CONNECTED) {
@@ -372,7 +280,6 @@ void handleOTA() {
     Serial.print("WiFi ต่อแล้ว IP: ");
     Serial.print(WiFi.localIP());
     Serial.printf("  channel %d (ESP-NOW ใช้ channel นี้)\n", WiFi.channel());
-    if (cloudEnabled()) configTime(0, 0, "pool.ntp.org", "time.google.com"); // เวลาสำหรับตรวจใบรับรอง TLS
   }
   if (otaStarted) ArduinoOTA.handle();
 }
@@ -402,11 +309,6 @@ void setup() {
     Serial.println("ESP-NOW init ไม่สำเร็จ - ใช้ได้แค่บัตร");
   }
 
-  topicSet = String(MQTT_TOPIC) + "/set";
-  topicState = String(MQTT_TOPIC) + "/state";
-  topicOnline = String(MQTT_TOPIC) + "/online";
-  Serial.println(cloudEnabled() ? "Cloud: เปิด (" + String(MQTT_HOST) + ")" : "Cloud: ปิด (MQTT_HOST ว่าง)");
-
   SPI.begin();
   rfid.PCD_Init();
 
@@ -418,7 +320,6 @@ void loop() {
   handleOTA();
   handleSerial();
   handleRemote();
-  handleCloud();
 
   if (enrollMode && millis() - enrollStart > ENROLL_TIMEOUT_MS) {
     enrollMode = false;
