@@ -14,7 +14,7 @@
 //   - ที่เต็ม = ลบตอนที่อยู่ห่างจากตอนที่กำลังอ่านมากที่สุด (ตอนก่อนหน้าโดนก่อน)
 //
 // secrets.h (#define - secrets.h เก่าที่มีแค่ LAMP_SECRET ยัง compile ได้ แค่โหลดไม่ได้):
-//   WIFI_SSID_1 / WIFI_PASS_1 (+ _2 ไม่บังคับ), GITHUB_TOKEN (fine-grained, Contents: Read-only),
+//   WIFI_SSID_1 / WIFI_PASS_1 (+ _2, _3 ไม่บังคับ - ลองตามลำดับ), GITHUB_TOKEN (fine-grained, Contents: Read-only),
 //   NOVEL_OWNER, NOVEL_REPO, NOVEL_BRANCH (ปกติ "pages")
 
 #pragma once
@@ -35,6 +35,10 @@
 #ifndef WIFI_SSID_2
 #define WIFI_SSID_2 ""
 #define WIFI_PASS_2 ""
+#endif
+#ifndef WIFI_SSID_3
+#define WIFI_SSID_3 ""
+#define WIFI_PASS_3 ""
 #endif
 #ifndef GITHUB_TOKEN
 #define GITHUB_TOKEN ""
@@ -165,10 +169,11 @@ WiFiClientSecure* novelClient = nullptr;
 HTTPClient* novelHttp = nullptr;
 
 bool novelConnectWifi() {
-  const char* ssids[] = {WIFI_SSID_1, WIFI_SSID_2};
-  const char* passes[] = {WIFI_PASS_1, WIFI_PASS_2};
+  // เพิ่มวง: ใส่ใน 2 รายการนี้ + #ifndef ด้านบน + #define ใน secrets.h (วงที่ว่างไว้ "" ถูกข้าม)
+  const char* ssids[] = {WIFI_SSID_1, WIFI_SSID_2, WIFI_SSID_3};
+  const char* passes[] = {WIFI_PASS_1, WIFI_PASS_2, WIFI_PASS_3};
   WiFi.mode(WIFI_STA);
-  for (int i = 0; i < 2; i++) {
+  for (int i = 0; i < (int)(sizeof(ssids) / sizeof(ssids[0])); i++) {
     if (strlen(ssids[i]) == 0) continue;
     showDisplayMessage("WiFi:", ssids[i]);
     WiFi.begin(ssids[i], passes[i]);
