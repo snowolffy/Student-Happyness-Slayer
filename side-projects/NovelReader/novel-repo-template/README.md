@@ -16,9 +16,9 @@ push แล้วรอ ~1 นาที (ดูที่แท็บ **Actions**
 ## ครั้งแรก
 
 1. สร้าง repo ใหม่บน GitHub แบบ **Private** แล้วอัปโหลดไฟล์ทั้งหมดในโฟลเดอร์นี้ (รวม `.github/`)
-2. Settings → Actions → General → Workflow permissions → **Read and write permissions** → Save
-3. แท็บ Actions → Render pages → **Run workflow** (ครั้งแรก) → จะได้ branch `pages`
-4. สร้าง token ให้บอร์ด (อ่านอย่างเดียว เฉพาะ repo นี้):
+2. push ครั้งแรกจะรัน Actions ให้เอง (หรือแท็บ Actions → Render pages → **Run workflow**) → จะได้ branch `pages`
+   (ไม่ต้องตั้ง Workflow permissions - workflow ขอสิทธิ์เขียนเองใน `permissions:` ทดสอบแล้ว 2026-12-02)
+3. สร้าง token ให้บอร์ด (อ่านอย่างเดียว เฉพาะ repo นี้):
    Settings (ของบัญชี) → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token
    - Repository access: **Only select repositories** → เลือก repo นี้
    - Permissions → Repository permissions → **Contents: Read-only**
