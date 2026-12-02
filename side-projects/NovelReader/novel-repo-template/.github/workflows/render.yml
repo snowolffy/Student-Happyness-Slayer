@@ -5,7 +5,7 @@ name: Render pages
 on:
   push:
     branches: [main]
-    paths: ["chapters/**", "book.txt", "tools/**", ".github/workflows/render.yml"]
+    paths: ["chapters/**", "book.txt", "render.conf", "fonts/**", "tools/**", ".github/workflows/render.yml"]
   workflow_dispatch: {}   # กดรันเองได้ที่แท็บ Actions
 
 permissions:
@@ -17,10 +17,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Thai font + libraqm (จัดวางสระ/วรรณยุกต์ไทยให้ถูก)
+      - name: Install libraqm (จัดวางสระ/วรรณยุกต์ไทยให้ถูก) - ฟอนต์อยู่ใน fonts/ ของ repo นี้แล้ว
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q fonts-tlwg-loma-otf libraqm0 libfribidi0
+          sudo apt-get install -y -q libraqm0 libfribidi0
 
       - uses: actions/setup-python@v5
         with:

@@ -4,7 +4,7 @@
 
 ```
 คุณเขียน chapters/01.txt ──push──► repo นิยาย (private)
-                                     │ GitHub Actions: วาดทุกหน้าเป็นภาพ 128x64 ด้วยฟอนต์ไทย Loma
+                                     │ GitHub Actions: วาดทุกหน้าเป็นภาพ 128x64 (Noto Sans Thai)
                                      ▼
                                    branch "pages" (index.bin + chNNN.bin + preview/*.png)
                                      │ PocketGadget > Reader > Sync (WiFi + token อ่านอย่างเดียว)
@@ -18,7 +18,12 @@ libraqm + ตัดคำด้วย pythainlp ได้ถูกต้อง 1
 - `novel-repo-template/` - copy ทั้งโฟลเดอร์ไปเป็น repo นิยายใหม่ (ดู README ในนั้น)
 - ฝั่งบอร์ด: `../PocketGadget/reader.h`
 
-หน้าละ 4 บรรทัด ~21-24 ตัวอักษรต่อบรรทัด (Loma 12px) · ที่เก็บบนบอร์ด ~2000 หน้า (~180,000 ตัวอักษร)
+หน้าละ 4 บรรทัด ~87 ตัวอักษรต่อหน้า (Noto Sans Thai 13px ขาวดำล้วน - เปลี่ยนได้ใน `render.conf`) ·
+ที่เก็บบนบอร์ด ~2000 หน้า (~170,000 ตัวอักษร)
+
+เลือกฟอนต์ (2026-12-02): เทียบบนจอ 128x64 จริง - Loma (มีหัว), Sarabun (มีหัว ต้อง 16px ได้แค่ 3 บรรทัด),
+ฟอนต์ไม่มีหัว 9 ตัว → Noto Sans Thai 13px ได้ 4 บรรทัดและ ม/น ชัด (IBM Plex Sans Thai 11px ได้ตัวอักษรมากกว่า
+แต่ ม ดูเป็น บ ที่ขนาดนี้ แก้ด้วยวิธีวาดไม่ได้)
 
 ## สถานะ (2026-12-02)
 

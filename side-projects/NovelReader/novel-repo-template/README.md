@@ -28,6 +28,12 @@ push แล้วรอ ~1 นาที (ดูที่แท็บ **Actions**
 
 ```bash
 pip install pillow pythainlp
-python tools/render_pages.py --preview --font "C:\Windows\Fonts\tahoma.ttf"
+python tools/render_pages.py --preview
 ```
-(ฟอนต์จริงที่ใช้บน GitHub คือ Loma - ฟอนต์อื่นหน้าจะแบ่งไม่เหมือนกัน)
+ได้ภาพเหมือนบน GitHub ทุกอย่าง (ใช้ฟอนต์ใน `fonts/` ตัวเดียวกัน) - Pillow บน Windows ต้องมี libraqm ถ้าไม่มีสคริปต์จะบอก
+
+## เปลี่ยนฟอนต์ / ขนาด
+
+แก้ `render.conf` แล้ว push (วาดใหม่ทั้งเรื่องให้เอง บอร์ดแค่ Sync ใหม่) - ค่าเริ่มต้นคือ **Noto Sans Thai 13px
+ขาวดำล้วน 4 บรรทัด/หน้า** (เลือกจากการเทียบจริงบนจอ: ไม่มีหัว, ม/น ชัด) ฟอนต์อื่นให้ใส่ไฟล์ในโฟลเดอร์ `fonts/`
+(ฟอนต์ไทยฟรีแบบ OFL เช่น Kanit, Prompt, IBM Plex Sans Thai จาก Google Fonts)
