@@ -1,0 +1,8 @@
+# Name,   Type, SubType, Offset,   Size
+# flash 4MB: โปรแกรม 1.875MB + LittleFS (label "spiffs" = ค่าเริ่มต้นของ LittleFS.begin) ~2.06MB สำหรับนิยาย
+# nvs อยู่ตำแหน่งเดิม -> คะแนนเกม/ตั้งค่า/ที่คั่นนิยายไม่หายตอนเปลี่ยน partition
+# ต้องเลือก Tools > Partition Scheme > Custom ถึงจะใช้ไฟล์นี้ (ถ้า Sketch too big ให้เพิ่ม app0 แล้วลด spiffs)
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x1E0000,
+spiffs,   data, spiffs,  0x1F0000, 0x210000,

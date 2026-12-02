@@ -1,0 +1,33 @@
+# นิยายของฉัน (สำหรับ PocketGadget Reader)
+
+repo นี้เก็บนิยาย - push แล้ว GitHub Actions วาดเป็นหน้าภาพ 128x64 ให้บอร์ด ESP32 ดาวน์โหลดไปอ่าน
+
+## เขียนนิยาย
+
+- 1 ตอน = 1 ไฟล์ใน `chapters/` ตั้งชื่อให้เรียงลำดับได้: `01.txt`, `02.txt`, ... (เกิน 99 ตอนใช้ `001.txt`)
+- **บรรทัดแรก = ชื่อตอน** ที่เหลือคือเนื้อหา · เว้นบรรทัดว่าง = ขึ้นย่อหน้าใหม่
+- ชื่อเรื่อง: บรรทัดแรกของ `book.txt`
+- บันทึกเป็น UTF-8 (Notepad / VS Code ปกติเป็นอยู่แล้ว)
+
+push แล้วรอ ~1 นาที (ดูที่แท็บ **Actions**) → กด **Sync** ในเมนู Reader บนบอร์ด
+
+ดูตัวอย่างหน้าก่อนโหลดลงบอร์ด: branch `pages` โฟลเดอร์ `preview/` (ภาพ PNG ทุกหน้า)
+
+## ครั้งแรก
+
+1. สร้าง repo ใหม่บน GitHub แบบ **Private** แล้วอัปโหลดไฟล์ทั้งหมดในโฟลเดอร์นี้ (รวม `.github/`)
+2. Settings → Actions → General → Workflow permissions → **Read and write permissions** → Save
+3. แท็บ Actions → Render pages → **Run workflow** (ครั้งแรก) → จะได้ branch `pages`
+4. สร้าง token ให้บอร์ด (อ่านอย่างเดียว เฉพาะ repo นี้):
+   Settings (ของบัญชี) → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token
+   - Repository access: **Only select repositories** → เลือก repo นี้
+   - Permissions → Repository permissions → **Contents: Read-only**
+   - ใส่ token ใน `secrets.h` ของ PocketGadget (ไม่ต้องส่งให้ใคร)
+
+## ลองวาดบนคอมเอง (ไม่บังคับ)
+
+```bash
+pip install pillow pythainlp
+python tools/render_pages.py --preview --font "C:\Windows\Fonts\tahoma.ttf"
+```
+(ฟอนต์จริงที่ใช้บน GitHub คือ Loma - ฟอนต์อื่นหน้าจะแบ่งไม่เหมือนกัน)

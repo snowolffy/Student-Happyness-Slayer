@@ -1,0 +1,43 @@
+# วาดนิยายเป็นหน้าภาพสำหรับ PocketGadget Reader ทุกครั้งที่ push ไฟล์ใน chapters/ หรือ book.txt
+# ผลลัพธ์ไปอยู่ที่ branch "pages" (เขียนทับทุกครั้ง) - ESP32 ดาวน์โหลดจาก branch นั้น
+name: Render pages
+
+on:
+  push:
+    branches: [main]
+    paths: ["chapters/**", "book.txt", "tools/**", ".github/workflows/render.yml"]
+  workflow_dispatch: {}   # กดรันเองได้ที่แท็บ Actions
+
+permissions:
+  contents: write         # ต้องเขียน branch pages ได้
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Thai font + libraqm (จัดวางสระ/วรรณยุกต์ไทยให้ถูก)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q fonts-tlwg-loma-otf libraqm0 libfribidi0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python packages
+        run: pip install "pillow>=10" "pythainlp==5.0.5"
+
+      - name: Render
+        run: python tools/render_pages.py --out out --preview
+
+      - name: Publish to branch "pages"
+        run: |
+          cd out
+          git init -q -b pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Render pages from ${GITHUB_SHA::7}"
+          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" pages

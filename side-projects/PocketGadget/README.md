@@ -9,9 +9,11 @@ buzzer 4) - ของเล่นจาก [RemoteLockKnob](../RemoteLockKnob) (
 ## ติดตั้ง
 
 - Library: **Adafruit SSD1306** + **Adafruit GFX** (Library Manager) - ไม่ต้องลงอะไรเพิ่ม
-- Board: ESP32 Dev Module (esp32 core 3.3.x) · Partition Scheme: **Default** ก็พอ
-- `secrets.h` (ไม่บังคับ): copy จาก `secrets.h.example` ใส่ `LAMP_SECRET` ให้ตรงกับ RfidLamp
-  ไม่มีก็ compile ได้ โหมด Lamp ใช้รหัสตัวอย่างและจอขึ้น `no secrets`
+- Board: ESP32 Dev Module (esp32 core 3.3.x) · Partition Scheme: **Custom** (ใช้ `partitions.csv`:
+  โปรแกรม 1.875MB + ที่เก็บนิยาย ~2MB) · เปลี่ยนบอร์ดไปมาแล้ว IDE มักรีเซ็ตกลับ Default ต้องตั้งใหม่
+- `secrets.h` (ไม่บังคับ): copy จาก `secrets.h.example`
+  - `LAMP_SECRET` ให้ตรงกับ RfidLamp (ไม่มี = โหมด Lamp ใช้รหัสตัวอย่าง จอขึ้น `no secrets`)
+  - WiFi + GitHub token + repo นิยาย สำหรับ Reader (ไม่มี = Sync ไม่ได้ แต่อ่านของที่ Sync ไว้แล้วได้)
 - คะแนนเกมใช้ NVS ชื่อเดิมของ RemoteLockKnob → flash ทับแล้วคะแนนเดิมยังอยู่
 
 ## หน้าจอ
@@ -21,11 +23,12 @@ buzzer 4) - ของเล่นจาก [RemoteLockKnob](../RemoteLockKnob) (
 
 | หน้า | รายละเอียด |
 |---|---|
-| **Home** | Games, Fisch, Lamp, Display, Screen off |
+| **Home** | Games, Fisch, Reader, Lamp, Display, Screen off |
 | **Games** | Mini Dino, Pong, Flappy Block · Tic-Tac-Toe, Lights Out, Wire Connect · Fisch · Draw mode, Slot Machine, Dice Roll, Rock Paper Scissors, Magic 8-Ball, DVD Bounce, Game of Life, GIF Player · Settings (จำตำแหน่งล่าสุด) |
 | **Games > Settings** | Sound / Slot anim (โชว์ On/Off ในบรรทัด), ล้างคะแนน Dino/Pong/Flappy, Reset Slot credits, Clear drawing, Device Stats |
 | **ยืนยัน** | ทุกคำสั่งล้างข้อมูล: โชว์สิ่งที่จะหาย (เช่น `High score: 1250`) · OK = ใช่, BACK = ไม่ |
 | **Device Stats** | 5 หน้า: Lamp (MAC เครื่องนี้ + channel ไฟ), Session, High Scores, System, Library |
+| **Reader** | ชื่อเรื่อง + Continue (อ่านต่อจากที่ค้าง) / Sync / รายชื่อตอน · อ่าน: `<` `>` เปลี่ยนหน้า (ข้ามตอนเอง), OK โชว์ตอน/หน้า, BACK กลับ · ดู [NovelReader](../NovelReader) |
 | **Lamp** | หลอดไฟ + ON/OFF · OK สลับ, `<` ปิด, `>` เปิด, BACK กลับ · หาไฟเองทุก channel |
 | **Display** | Brightness: Bright/Dim/Night · Screen off: 15s/30s/1 min/5 min/Never (จำข้ามการรีสตาร์ท) |
 
@@ -35,6 +38,7 @@ buzzer 4) - ของเล่นจาก [RemoteLockKnob](../RemoteLockKnob) (
 ## โครงไฟล์
 
 - `PocketGadget.ino` - Home, Display, พักจอ (ฝังใน `Button::isPressed` ที่ทุกเกมเรียก), drawList/confirmScreen
+- `reader.h` - Reader: Sync จาก GitHub API (`github_ca.h` = root CA ของ GitHub) เก็บใน LittleFS อ่านออฟไลน์
 - `lamp_remote.h` - โหมด Lamp (เปิดวิทยุตอนเข้า ปิดตอนออก) · `lamp_protocol.h` มี 3 สำเนา (ที่นี่, BtMusicPlayer, RfidLamp)
 - `others_menu.h` - เมนู Games/Settings/Stats/Draw/GIF (ดัดแปลงจาก RemoteLockKnob)
 - `others_games_*.h`, `fisch_*.h`, `gif_fisch_loading.h` - เกม (copy จาก RemoteLockKnob ไม่ได้แก้)

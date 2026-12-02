@@ -8,6 +8,7 @@
   เปิดเครื่อง -> Home:
     Games      = รายการเกม/ของเล่นเดิมทั้งหมด (Dino, Pong, Flappy, ... + Settings/Stats) - ตัด Tamagotchi ออกแล้ว
     Fisch      = เกมตกปลา (ทางลัด)
+    Reader     = อ่านนิยายตัวเองจาก GitHub repo ส่วนตัว (Sync ผ่าน WiFi แล้วอ่านออฟไลน์ - ดู reader.h)
     Lamp       = รีโมทไฟ RfidLamp: OK สลับ, < ปิด, > เปิด, BACK กลับ (ดู lamp_remote.h)
     Display    = ความสว่าง Bright/Dim/Night + เวลาดับจอเอง
     Screen off = ดับจอทันที (กดปุ่มไหนก็ได้เพื่อปลุก)
@@ -16,8 +17,9 @@
     ไม่ได้แตะปุ่มเกินเวลาที่ตั้ง = ดับจอ / จอดับอยู่กดปุ่มแรก = แค่ปลุกจอ ปุ่มนั้นไม่ทำคำสั่ง
 
   Library: Adafruit SSD1306 + Adafruit GFX (Library Manager) - ไม่ต้องลงอะไรเพิ่ม
-  Board: ESP32 Dev Module (esp32 core 3.3.x), Partition Scheme: Default ก็พอ (ไม่มีเพลงแล้ว)
-  secrets.h (ไม่บังคับ): LAMP_SECRET ให้ตรงกับ RfidLamp - ไม่มีก็ compile ได้ โหมด Lamp ใช้รหัสตัวอย่าง
+  Board: ESP32 Dev Module (esp32 core 3.3.x), Partition Scheme: **Custom** (partitions.csv ในโฟลเดอร์นี้:
+  โปรแกรม 1.875MB + ที่เก็บนิยาย LittleFS ~2MB ≈ 2000 หน้า)
+  secrets.h (ไม่บังคับ): LAMP_SECRET (โหมด Lamp) + WiFi/GitHub token (Reader) - ดู secrets.h.example
 
   คะแนน/สถานะเกมใช้ NVS ชื่อเดิมของ RemoteLockKnob (dino, pong, flappy, settings, ...) - flash ตัวนี้ทับ
   RemoteLockKnob แล้วคะแนนเดิมยังอยู่
@@ -263,6 +265,7 @@ bool confirmScreen(const char* title, const char* line1, const char* line2) {
 #include "fisch_game.h"           // Fisch
 #include "others_menu.h"          // เมนู Games (เดิมชื่อ Others) + Settings + Device Stats + Draw/GIF
 #include "lamp_remote.h"          // รีโมทไฟ RfidLamp ผ่าน ESP-NOW
+#include "reader.h"               // อ่านนิยายจาก GitHub
 
 // ================================================================
 // Display settings
@@ -304,7 +307,7 @@ void runDisplaySettings() {
 // ================================================================
 // Home
 // ================================================================
-const char* const HOME_ITEMS[] = {"Games", "Fisch", "Lamp", "Display", "Screen off"};
+const char* const HOME_ITEMS[] = {"Games", "Fisch", "Reader", "Lamp", "Display", "Screen off"};
 const int HOME_COUNT = sizeof(HOME_ITEMS) / sizeof(HOME_ITEMS[0]);
 int homeCursor = 0;
 int homeScrollTop = 0;
@@ -364,9 +367,10 @@ void loop() {
     switch (homeCursor) {
       case 0: runOthersMenu(); break;
       case 1: runFischGame(); break;
-      case 2: runLampRemote(); break;
-      case 3: runDisplaySettings(); break;
-      case 4: setScreenOn(false); break;
+      case 2: runReader(); break;
+      case 3: runLampRemote(); break;
+      case 4: runDisplaySettings(); break;
+      case 5: setScreenOn(false); break;
     }
     if (homeCursor <= 1) recoverDisplayIfNeeded(); // ออกจากเกม -> re-init จอแบบเมนูเดิม
     waitButtonsReleased();
