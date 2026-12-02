@@ -1,0 +1,44 @@
+# PocketGadget
+
+Gadget บนบอร์ด Friend Robot HiFi 1.1 (ESP32-D0WDQ6, จอ OLED SSD1306 128x64, ปุ่ม `<` 13, `>` 14, BACK 25, OK 36,
+buzzer 4) - ของเล่นจาก [RemoteLockKnob](../RemoteLockKnob) (ตัดรีโมทล็อกห้อง/WiFi/TLS และ Tamagotchi ออก)
++ รีโมทไฟ [RfidLamp](../RfidLamp) ผ่าน ESP-NOW + ระบบพักจอ
+
+ไม่มี Bluetooth/MP3 แล้ว (ดู [BtMusicPlayer](../BtMusicPlayer) - พักไว้ บอร์ดนี้จอทับเสาอากาศ สัญญาณ BT ไปไม่ถึง)
+
+## ติดตั้ง
+
+- Library: **Adafruit SSD1306** + **Adafruit GFX** (Library Manager) - ไม่ต้องลงอะไรเพิ่ม
+- Board: ESP32 Dev Module (esp32 core 3.3.x) · Partition Scheme: **Default** ก็พอ
+- `secrets.h` (ไม่บังคับ): copy จาก `secrets.h.example` ใส่ `LAMP_SECRET` ให้ตรงกับ RfidLamp
+  ไม่มีก็ compile ได้ โหมด Lamp ใช้รหัสตัวอย่างและจอขึ้น `no secrets`
+- คะแนนเกมใช้ NVS ชื่อเดิมของ RemoteLockKnob → flash ทับแล้วคะแนนเดิมยังอยู่
+
+## หน้าจอ
+
+ทุกหน้าใช้รูปแบบเดียวกัน: หัวเรื่อง + เส้นคั่น + แถบไฮไลต์ (`<` `>` เลื่อน, OK เลือก, BACK กลับ)
+รายการยาวเกินจอมีเลขตำแหน่งมุมขวาบน (เช่น `3/16`) และลูกศรบอกว่ายังเลื่อนได้
+
+| หน้า | รายละเอียด |
+|---|---|
+| **Home** | Games, Fisch, Lamp, Display, Screen off |
+| **Games** | Mini Dino, Pong, Flappy Block · Tic-Tac-Toe, Lights Out, Wire Connect · Fisch · Draw mode, Slot Machine, Dice Roll, Rock Paper Scissors, Magic 8-Ball, DVD Bounce, Game of Life, GIF Player · Settings (จำตำแหน่งล่าสุด) |
+| **Games > Settings** | Sound / Slot anim (โชว์ On/Off ในบรรทัด), ล้างคะแนน Dino/Pong/Flappy, Reset Slot credits, Clear drawing, Device Stats |
+| **ยืนยัน** | ทุกคำสั่งล้างข้อมูล: โชว์สิ่งที่จะหาย (เช่น `High score: 1250`) · OK = ใช่, BACK = ไม่ |
+| **Device Stats** | 5 หน้า: Lamp (MAC เครื่องนี้ + channel ไฟ), Session, High Scores, System, Library |
+| **Lamp** | หลอดไฟ + ON/OFF · OK สลับ, `<` ปิด, `>` เปิด, BACK กลับ · หาไฟเองทุก channel |
+| **Display** | Brightness: Bright/Dim/Night · Screen off: 15s/30s/1 min/5 min/Never (จำข้ามการรีสตาร์ท) |
+
+**พักจอ:** ไม่ได้แตะเกินเวลาที่ตั้ง = ดับจอ (ทุกหน้า รวมระหว่างเล่นเกม) · จอดับอยู่กดปุ่มแรก = แค่ปลุกจอ
+ไม่ทำคำสั่ง · Home > Screen off = ดับทันที
+
+## โครงไฟล์
+
+- `PocketGadget.ino` - Home, Display, พักจอ (ฝังใน `Button::isPressed` ที่ทุกเกมเรียก), drawList/confirmScreen
+- `lamp_remote.h` - โหมด Lamp (เปิดวิทยุตอนเข้า ปิดตอนออก) · `lamp_protocol.h` มี 3 สำเนา (ที่นี่, BtMusicPlayer, RfidLamp)
+- `others_menu.h` - เมนู Games/Settings/Stats/Draw/GIF (ดัดแปลงจาก RemoteLockKnob)
+- `others_games_*.h`, `fisch_*.h`, `gif_fisch_loading.h` - เกม (copy จาก RemoteLockKnob ไม่ได้แก้)
+
+## สถานะ
+
+ยังไม่ได้ compile และยังไม่ได้ทดสอบบนบอร์ด (2026-12-02)

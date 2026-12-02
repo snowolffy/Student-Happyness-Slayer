@@ -47,9 +47,7 @@ struct PicEntry {
 // ---------------------------------------------------------------------------
 // FORWARD DECLARATIONS - ฟังก์ชันของไฟล์นี้เอง
 // ---------------------------------------------------------------------------
-void showOthersMenuScreen(int menuIndex);
 void runOthersMenu();
-void showOthersSettingsScreen(int idx);
 void runOthersSettingsMenu();
 String padTwoDigits(unsigned int v);
 void drawStatsPage(int page);
@@ -58,8 +56,6 @@ void runClearOldScore();
 void runClearPongScore();
 void runClearFlappyScore();
 void runClearSlotCredits();
-void runClearDeviceStats();
-void runResetTamagotchi();
 bool getDrawPixel(int x, int y);
 void toggleDrawPixel(int x, int y);
 void drawDrawModeFrame(int cursorX, int cursorY);
@@ -75,7 +71,7 @@ void runGifPlayerMenu();
 // ---------------------------------------------------------------------------
 // FORWARD DECLARATIONS - ฟังก์ชันจากไฟล์ others_*.h อื่นที่ runOthersMenu()/runOthersSettingsMenu()
 // เรียกเข้าไป (นิยามจริงอยู่คนละไฟล์ - ดู others_games_arcade.h / others_games_board.h /
-// others_games_casual.h / others_tamagotchi.h / fisch_game.h)
+// others_games_casual.h / fisch_game.h)
 // ---------------------------------------------------------------------------
 void runMiniDinoGame();
 void runPong();
@@ -89,7 +85,6 @@ void runMagic8Ball();
 void runDiceRoller();
 void runRockPaperScissors();
 void runSlotMachine();
-void runTamagotchi();
 void runFischGame();
 
 // 2026-09-17: ล้างคลังภาพ/GIF เก่าทั้งหมดทิ้ง (pics.h + gif_*.h ลบออกจากโปรเจกต์แล้ว) ตั้งใจเริ่มวาด
@@ -104,136 +99,93 @@ const int PIC_LIBRARY_COUNT = sizeof(PIC_LIBRARY) / sizeof(PicEntry);
 const GifEntry GIF_LIBRARY[] = {};
 const int GIF_LIBRARY_COUNT = sizeof(GIF_LIBRARY) / sizeof(GifEntry);
 
-// ตัวเลือกคงที่ในเมนู Others - เพิ่มของเล่นตัวใหม่ในอนาคตได้แค่เพิ่ม element ในนี้ + เพิ่ม branch ใน
-// runOthersMenu() ส่วนรูปจาก Pic mode (PIC_LIBRARY จาก pics.h) จะถูกต่อท้ายรายการนี้อัตโนมัติ - ไม่ต้อง
-// มาแก้ตรงนี้ทุกครั้งที่วาดรูปใหม่ (ดู OTHERS_MENU_ITEM_COUNT/showOthersMenuScreen)
-// รวมของ "จัดการ/ตั้งค่า" (clear score, toggle ต่างๆ) ไว้ในเมนูย่อย "Settings" ต่างหาก ไม่ปนอยู่กับ
-// ลิสต์ของเล่น/เกมตรงๆ แบบเดิม - เมนูหลักนี้เหลือแค่ของเล่น/เกมจริงๆ + "Settings" ปิดท้าย
-const char* OTHERS_STATIC_ITEMS[] = {
-  "Mini Dino", "Draw mode", "Pong", "Tic-Tac-Toe", "Magic 8-Ball", "Dice Roll", "Rock Paper Scissors",
-  "DVD Bounce", "Game of Life", "GIF Player", "Lights Out", "Slot Machine", "Flappy Block", "Wire Connect",
-  "Tamagotchi", "Fisch", "Settings"
+// PocketGadget: เมนู Games เป็นรายการเลื่อนได้ (drawList ใน .ino) เรียงตามหมวด - แอ็คชั่น, คิด, เกมใหญ่,
+// ของเล่น, Settings ปิดท้าย - รูปจาก Pic mode (PIC_LIBRARY) ต่อท้ายหลัง Settings อัตโนมัติ
+// เพิ่มของเล่นใหม่: เพิ่มบรรทัดใน GAME_ITEMS[] (ชื่อ + ฟังก์ชัน) ที่เดียวพอ
+struct GameItem {
+  const char* name;
+  void (*run)();
 };
-const int OTHERS_STATIC_ITEM_COUNT = 17;
-const int OTHERS_MENU_ITEM_COUNT = OTHERS_STATIC_ITEM_COUNT + PIC_LIBRARY_COUNT;
+const GameItem GAME_ITEMS[] = {
+  {"Mini Dino", runMiniDinoGame},
+  {"Pong", runPong},
+  {"Flappy Block", runFlappyBlock},
+  {"Tic-Tac-Toe", runTicTacToe},
+  {"Lights Out", runLightsOut},
+  {"Wire Connect", runWireConnect},
+  {"Fisch", runFischGame},
+  {"Draw mode", runDrawMode},
+  {"Slot Machine", runSlotMachine},
+  {"Dice Roll", runDiceRoller},
+  {"Rock Paper Scissors", runRockPaperScissors},
+  {"Magic 8-Ball", runMagic8Ball},
+  {"DVD Bounce", runDvdBounce},
+  {"Game of Life", runGameOfLife},
+  {"GIF Player", runGifPlayerMenu},
+  {"Settings", runOthersSettingsMenu},
+};
+const int GAME_ITEM_COUNT = sizeof(GAME_ITEMS) / sizeof(GAME_ITEMS[0]);
+const int OTHERS_MENU_ITEM_COUNT = GAME_ITEM_COUNT + PIC_LIBRARY_COUNT;
 
-void showOthersMenuScreen(int menuIndex) {
-  if (menuIndex < OTHERS_STATIC_ITEM_COUNT) {
-    showDisplayMessage("Others:", OTHERS_STATIC_ITEMS[menuIndex]);
-  } else {
-    showDisplayMessage("Others:", PIC_LIBRARY[menuIndex - OTHERS_STATIC_ITEM_COUNT].name);
-  }
-}
-
-/// เมนูย่อยของของเล่นที่ไม่เกี่ยวกับ WiFi/lock เลย เรียกจากภายใน runWifiMenu() (ดู
-/// WIFI_MENU_OTHERS_INDEX) - ใช้ปุ่มชุดเดียวกันทั้งไฟล์: < / > เลื่อน, SW_OK เข้า, BACK ออกกลับไปเมนู
-/// เลือก WiFi ตามปกติ
+/// เมนู Games (เดิมชื่อ Others) - < / > เลื่อน, OK เข้า, BACK กลับ Home
 void runOthersMenu() {
-  int menuIndex = 0;
-  showOthersMenuScreen(menuIndex);
-  Serial.println("เข้าเมนู Others");
+  static int menuIndex = 0;   // จำตำแหน่งไว้ กลับเข้ามาอีกทีอยู่ที่เกมเดิม
+  static int scrollTop = 0;
+  const char* names[OTHERS_MENU_ITEM_COUNT];
+  for (int i = 0; i < GAME_ITEM_COUNT; i++) names[i] = GAME_ITEMS[i].name;
+  for (int i = 0; i < PIC_LIBRARY_COUNT; i++) names[GAME_ITEM_COUNT + i] = PIC_LIBRARY[i].name;
 
-  while (btnBack.isPressed() || btnOk.isPressed()) { delay(20); }
-  btnBack.lastPressed = false;
-  btnOk.lastPressed = false;
-
+  Serial.println("เข้าเมนู Games");
+  waitButtonsReleased();
+  bool dirty = true;
   while (true) {
-    if (btnNext.consumeJustPressed()) {
-      menuIndex = (menuIndex + 1) % OTHERS_MENU_ITEM_COUNT;
-      showOthersMenuScreen(menuIndex);
+    if (dirty) {
+      drawList("Games", names, OTHERS_MENU_ITEM_COUNT, menuIndex, scrollTop, nullptr);
+      dirty = false;
     }
+    if (btnNext.consumeJustPressed()) { menuIndex = (menuIndex + 1) % OTHERS_MENU_ITEM_COUNT; dirty = true; }
     if (btnPrev.consumeJustPressed()) {
       menuIndex = (menuIndex - 1 + OTHERS_MENU_ITEM_COUNT) % OTHERS_MENU_ITEM_COUNT;
-      showOthersMenuScreen(menuIndex);
+      dirty = true;
     }
     if (btnBack.consumeJustPressed()) {
-      Serial.println("ออกจากเมนู Others");
+      Serial.println("ออกจากเมนู Games");
       return;
     }
     if (btnOk.consumeJustPressed()) {
-      if (menuIndex == 0) {
-        runMiniDinoGame();
-      } else if (menuIndex == 1) {
-        runDrawMode();
-      } else if (menuIndex == 2) {
-        runPong();
-      } else if (menuIndex == 3) {
-        runTicTacToe();
-      } else if (menuIndex == 4) {
-        runMagic8Ball();
-      } else if (menuIndex == 5) {
-        runDiceRoller();
-      } else if (menuIndex == 6) {
-        runRockPaperScissors();
-      } else if (menuIndex == 7) {
-        runDvdBounce();
-      } else if (menuIndex == 8) {
-        runGameOfLife();
-      } else if (menuIndex == 9) {
-        runGifPlayerMenu();
-      } else if (menuIndex == 10) {
-        runLightsOut();
-      } else if (menuIndex == 11) {
-        runSlotMachine();
-      } else if (menuIndex == 12) {
-        runFlappyBlock();
-      } else if (menuIndex == 13) {
-        runWireConnect();
-      } else if (menuIndex == 14) {
-        runTamagotchi();
-      } else if (menuIndex == 15) {
-        runFischGame();
-      } else if (menuIndex == 16) {
-        runOthersSettingsMenu();
-      } else {
-        runViewPic(PIC_LIBRARY[menuIndex - OTHERS_STATIC_ITEM_COUNT]);
-      }
-      recoverDisplayIfNeeded(); // re-init จอกันเพี้ยนค้างจากของเล่นที่ redraw ถี่ๆ - ดู comment ใน .ino หลัก
-      showOthersMenuScreen(menuIndex); // วาดเมนูนี้กลับมาหลังออกจากของเล่นแต่ละตัว
+      if (menuIndex < GAME_ITEM_COUNT) GAME_ITEMS[menuIndex].run();
+      else runViewPic(PIC_LIBRARY[menuIndex - GAME_ITEM_COUNT]);
+      recoverDisplayIfNeeded(); // re-init จอกันเพี้ยนค้างจากของเล่นที่ redraw ถี่ๆ
+      waitButtonsReleased();
+      dirty = true;
     }
-    delay(50);
+    delay(30);
   }
 }
 
-// เมนูย่อย "Settings" ภายใต้ Others - รวม toggle/clear score/หน้าข้อมูลทั้งหมดไว้ที่เดียว แยกจากลิสต์
-// เกม/ของเล่นจริงๆ (ผู้ใช้ขอให้จัดกลุ่มใหม่ เพราะเดิมปนกันอยู่ในเมนูเดียว) 2 อันแรกเป็น toggle (label
-// เปลี่ยนตามสถานะปัจจุบัน แบบ dynamic) ตรงกลางเป็น action เรียกฟังก์ชัน clear ที่มีอยู่แล้วตรงๆ อันสุดท้าย
-// เป็นหน้าดูสถิติเครื่องอย่างเดียว (ไม่มีอะไรให้กด แค่โชว์)
-const char* OTHERS_SETTINGS_STATIC_ITEMS[] = {
-  "Sound", "Slot Animation", "Clear Dino old score", "Clear draw mode", "Clear Pong old score",
-  "Clear Flappy old score", "Reset Slot credits", "Reset Tamagotchi", "Device Stats"
-};
-const int OTHERS_SETTINGS_ITEM_COUNT = 9; // PocketGadget: ตัด "Clear Device Stats" (สถิติ lock/unlock ของรีโมทเดิม)
+// เมนู Games > Settings - toggle 2 ตัวแรกโชว์สถานะในบรรทัด, ที่เหลือเป็นคำสั่ง (ถามยืนยันก่อนทุกตัว)
+const int OTHERS_SETTINGS_ITEM_COUNT = 8;
 
-void showOthersSettingsScreen(int idx) {
-  if (idx == 0) {
-    showDisplayMessage("Settings:", soundEnabled ? "Sound: On" : "Sound: Off");
-  } else if (idx == 1) {
-    showDisplayMessage("Settings:", slotAnimationEnabled ? "Slot Anim: On" : "Slot Anim: Off");
-  } else {
-    showDisplayMessage("Settings:", OTHERS_SETTINGS_STATIC_ITEMS[idx]);
-  }
-}
-
-/// เมนูย่อย Settings - < / > เลื่อน, OK เข้า/สลับ, BACK ออกกลับเมนู Others - แพทเทิร์นเดียวกับเมนูอื่น
-/// ทั้งไฟล์
 void runOthersSettingsMenu() {
-  int idx = 0;
-  showOthersSettingsScreen(idx);
-  Serial.println("เข้าเมนู Others > Settings");
-
-  while (btnBack.isPressed() || btnOk.isPressed()) { delay(20); }
-  btnBack.lastPressed = false;
-  btnOk.lastPressed = false;
-
+  int idx = 0, scrollTop = 0;
+  Serial.println("เข้าเมนู Games > Settings");
+  waitButtonsReleased();
+  bool dirty = true;
   while (true) {
-    if (btnNext.consumeJustPressed()) {
-      idx = (idx + 1) % OTHERS_SETTINGS_ITEM_COUNT;
-      showOthersSettingsScreen(idx);
+    if (dirty) {
+      const char* items[OTHERS_SETTINGS_ITEM_COUNT] = {
+        soundEnabled ? "Sound: On" : "Sound: Off",
+        slotAnimationEnabled ? "Slot anim: On" : "Slot anim: Off",
+        "Clear Dino score", "Clear Pong score", "Clear Flappy score", "Reset Slot credits",
+        "Clear drawing", "Device Stats"
+      };
+      drawList("Settings", items, OTHERS_SETTINGS_ITEM_COUNT, idx, scrollTop, nullptr);
+      dirty = false;
     }
+    if (btnNext.consumeJustPressed()) { idx = (idx + 1) % OTHERS_SETTINGS_ITEM_COUNT; dirty = true; }
     if (btnPrev.consumeJustPressed()) {
       idx = (idx - 1 + OTHERS_SETTINGS_ITEM_COUNT) % OTHERS_SETTINGS_ITEM_COUNT;
-      showOthersSettingsScreen(idx);
+      dirty = true;
     }
     if (btnBack.consumeJustPressed()) {
       Serial.println("ออกจากเมนู Settings");
@@ -246,8 +198,6 @@ void runOthersSettingsMenu() {
         prefs.begin("settings", false);
         prefs.putBool("soundOn", soundEnabled);
         prefs.end();
-        Serial.print("[Sound] ");
-        Serial.println(soundEnabled ? "เปิดเสียงแล้ว" : "ปิดเสียงแล้ว");
         if (soundEnabled) playBeep(80); // ยืนยันด้วยเสียงสั้นๆ เฉพาะตอนเพิ่งเปิด
       } else if (idx == 1) {
         slotAnimationEnabled = !slotAnimationEnabled;
@@ -255,26 +205,23 @@ void runOthersSettingsMenu() {
         prefs.begin("settings", false);
         prefs.putBool("slotAnim", slotAnimationEnabled);
         prefs.end();
-        Serial.print("[Slots] Animation ");
-        Serial.println(slotAnimationEnabled ? "เปิดแล้ว" : "ปิดแล้ว");
       } else if (idx == 2) {
         runClearOldScore();
       } else if (idx == 3) {
-        runClearDrawMode();
-      } else if (idx == 4) {
         runClearPongScore();
-      } else if (idx == 5) {
+      } else if (idx == 4) {
         runClearFlappyScore();
-      } else if (idx == 6) {
+      } else if (idx == 5) {
         runClearSlotCredits();
+      } else if (idx == 6) {
+        runClearDrawMode();
       } else if (idx == 7) {
-        runResetTamagotchi();
-      } else if (idx == 8) {
         runDeviceStats();
       }
-      showOthersSettingsScreen(idx);
+      waitButtonsReleased();
+      dirty = true;
     }
-    delay(50);
+    delay(30);
   }
 }
 
@@ -376,8 +323,13 @@ void drawStatsPage(int page) {
     display.println(GIF_LIBRARY_COUNT);
   }
 
+  display.drawFastHLine(0, 10, 128, SSD1306_WHITE);
+  char pageStr[8];
+  snprintf(pageStr, sizeof(pageStr), "%d/%d", page + 1, STATS_PAGE_COUNT);
+  display.setCursor(128 - strlen(pageStr) * 6, 0);
+  display.print(pageStr);
   display.setCursor(0, 56);
-  display.print("<> page  BACK exit");
+  display.print("< > page  BACK: exit");
 
   display.display();
 }
@@ -420,174 +372,44 @@ void runDeviceStats() {
   }
 }
 
-/// ล้าง high score ที่เซฟไว้ใน NVS - ต้องกด SW_OK ยืนยันอีกครั้งกันกดพลาดเข้ามาจากเมนูแล้วล้างทิ้งเฉยๆ
-void runClearOldScore() {
-  showDisplayMessage("Clear high score?", "OK=yes  BACK=no");
-
-  while (btnOk.isPressed() || btnBack.isPressed()) { delay(20); }
-  btnOk.lastPressed = false;
-  btnBack.lastPressed = false;
-
-  while (true) {
-    if (btnBack.consumeJustPressed()) {
-      Serial.println("[Dino] ยกเลิกการล้างสถิติ");
-      return;
-    }
-    if (btnOk.consumeJustPressed()) {
-      Preferences prefs;
-      prefs.begin("dino", false);
-      prefs.putUInt("highscore", 0);
-      prefs.end();
-      Serial.println("[Dino] ล้าง high score แล้ว");
-      showDisplayMessage("High score cleared", "");
-      delay(1000);
-      return;
-    }
-    delay(20);
-  }
+/// ล้าง high score ของเกมใน NVS namespace นั้น - ถามยืนยันก่อน โชว์คะแนนที่จะหาย
+void clearHighScore(const char* ns, const char* gameName) {
+  Preferences p;
+  p.begin(ns, true);
+  unsigned int hi = p.getUInt("highscore", 0);
+  p.end();
+  char title[24], line1[24];
+  snprintf(title, sizeof(title), "Clear %s score?", gameName);
+  snprintf(line1, sizeof(line1), "High score: %u", hi);
+  if (!confirmScreen(title, line1, "will be erased")) return;
+  p.begin(ns, false);
+  p.putUInt("highscore", 0);
+  p.end();
+  Serial.printf("[%s] ล้าง high score แล้ว\n", gameName);
+  showDisplayMessage("Score cleared", "");
+  delay(800);
 }
 
-/// ล้าง high score ของ Pong ที่เซฟไว้ใน NVS (namespace "pong" แยกจาก "dino" ของ Mini Dino คนละเกม
-/// คนละสถิติกัน) - ต้องกด SW_OK ยืนยันอีกครั้งกันกดพลาด เหมือน runClearOldScore() ของ Dino ทุกอย่าง
-void runClearPongScore() {
-  showDisplayMessage("Clear Pong score?", "OK=yes  BACK=no");
-
-  while (btnOk.isPressed() || btnBack.isPressed()) { delay(20); }
-  btnOk.lastPressed = false;
-  btnBack.lastPressed = false;
-
-  while (true) {
-    if (btnBack.consumeJustPressed()) {
-      Serial.println("[Pong] ยกเลิกการล้างสถิติ");
-      return;
-    }
-    if (btnOk.consumeJustPressed()) {
-      Preferences prefs;
-      prefs.begin("pong", false);
-      prefs.putUInt("highscore", 0);
-      prefs.end();
-      Serial.println("[Pong] ล้าง high score แล้ว");
-      showDisplayMessage("High score cleared", "");
-      delay(1000);
-      return;
-    }
-    delay(20);
-  }
-}
-
-/// ล้าง high score ของ Flappy Block - namespace "flappy" แยกจากเกมอื่น เหมือน Dino/Pong ทุกอย่าง
-void runClearFlappyScore() {
-  showDisplayMessage("Clear Flappy score?", "OK=yes  BACK=no");
-
-  while (btnOk.isPressed() || btnBack.isPressed()) { delay(20); }
-  btnOk.lastPressed = false;
-  btnBack.lastPressed = false;
-
-  while (true) {
-    if (btnBack.consumeJustPressed()) {
-      Serial.println("[Flappy] ยกเลิกการล้างสถิติ");
-      return;
-    }
-    if (btnOk.consumeJustPressed()) {
-      Preferences prefs;
-      prefs.begin("flappy", false);
-      prefs.putUInt("highscore", 0);
-      prefs.end();
-      Serial.println("[Flappy] ล้าง high score แล้ว");
-      showDisplayMessage("High score cleared", "");
-      delay(1000);
-      return;
-    }
-    delay(20);
-  }
-}
+void runClearOldScore() { clearHighScore("dino", "Dino"); }
+void runClearPongScore() { clearHighScore("pong", "Pong"); }
+void runClearFlappyScore() { clearHighScore("flappy", "Flappy"); }
 
 /// รีเซ็ตเครดิต Slot Machine กลับเป็น 20 (ค่าเริ่มต้นเดียวกับตอนหมดแล้วเติมอัตโนมัติ - ไม่ใช่ 0 เพราะ
 /// 0 เล่นไม่ได้เลย ไม่มีประโยชน์ที่จะ "ล้าง" ไปเป็น 0)
 void runClearSlotCredits() {
-  showDisplayMessage("Reset Slot credits?", "OK=yes  BACK=no");
-
-  while (btnOk.isPressed() || btnBack.isPressed()) { delay(20); }
-  btnOk.lastPressed = false;
-  btnBack.lastPressed = false;
-
-  while (true) {
-    if (btnBack.consumeJustPressed()) {
-      Serial.println("[Slots] ยกเลิกการรีเซ็ตเครดิต");
-      return;
-    }
-    if (btnOk.consumeJustPressed()) {
-      Preferences prefs;
-      prefs.begin("slots", false);
-      prefs.putInt("credits", 20);
-      prefs.end();
-      Serial.println("[Slots] รีเซ็ตเครดิตเป็น 20 แล้ว");
-      showDisplayMessage("Credits reset", "");
-      delay(1000);
-      return;
-    }
-    delay(20);
-  }
-}
-
-/// ล้างสถิติ Device Stats (จำนวน lock/unlock สะสม) - ไม่กระทบ uptime เพราะนั่นไม่ได้เก็บถาวรอยู่แล้ว
-/// (นับจาก millis() ตั้งแต่บูตทุกครั้ง)
-void runClearDeviceStats() {
-  showDisplayMessage("Clear Device Stats?", "OK=yes  BACK=no");
-
-  while (btnOk.isPressed() || btnBack.isPressed()) { delay(20); }
-  btnOk.lastPressed = false;
-  btnBack.lastPressed = false;
-
-  while (true) {
-    if (btnBack.consumeJustPressed()) {
-      Serial.println("[Stats] ยกเลิกการล้างสถิติ");
-      return;
-    }
-    if (btnOk.consumeJustPressed()) {
-      Preferences prefs;
-      prefs.begin("stats", false);
-      prefs.putUInt("lockCount", 0);
-      prefs.putUInt("unlockCount", 0);
-      prefs.end();
-      Serial.println("[Stats] ล้างสถิติแล้ว");
-      showDisplayMessage("Stats cleared", "");
-      delay(1000);
-      return;
-    }
-    delay(20);
-  }
-}
-
-/// รีเซ็ตสัตว์เลี้ยง Tamagotchi กลับเป็นค่าเริ่มต้น (หิว/สนุก/พลังงาน = 80 ทั้งหมด, Age = 0) - เผื่อ
-/// กรณีอยากเริ่มเลี้ยงใหม่ หรือ stat ค้างที่ 0 ไปหมดแล้วอยากรีเซ็ต
-void runResetTamagotchi() {
-  showDisplayMessage("Reset Tamagotchi?", "OK=yes  BACK=no");
-
-  while (btnOk.isPressed() || btnBack.isPressed()) { delay(20); }
-  btnOk.lastPressed = false;
-  btnBack.lastPressed = false;
-
-  while (true) {
-    if (btnBack.consumeJustPressed()) {
-      Serial.println("[Pet] ยกเลิกการรีเซ็ต");
-      return;
-    }
-    if (btnOk.consumeJustPressed()) {
-      Preferences prefs;
-      prefs.begin("pet", false);
-      prefs.putInt("hunger", 80);
-      prefs.putInt("fun", 80);
-      prefs.putInt("energy", 80);
-      prefs.putULong("ageMin", 0);
-      prefs.end();
-      Serial.println("[Pet] รีเซ็ตสัตว์เลี้ยงแล้ว");
-      showDisplayMessage("Pet reset", "");
-      delay(1000);
-      return;
-    }
-    delay(20);
-  }
+  Preferences p;
+  p.begin("slots", true);
+  int credits = p.getInt("credits", 20);
+  p.end();
+  char line1[24];
+  snprintf(line1, sizeof(line1), "Credits: %d", credits);
+  if (!confirmScreen("Reset Slot credits?", line1, "back to 20")) return;
+  p.begin("slots", false);
+  p.putInt("credits", 20);
+  p.end();
+  Serial.println("[Slots] รีเซ็ตเครดิตเป็น 20 แล้ว");
+  showDisplayMessage("Credits reset", "");
+  delay(800);
 }
 
 // Draw mode วาดเป็น "ช่อง" ขนาด 2x2 พิกเซลจริงแทนที่จะเป็น 1 พิกเซลตรงๆ - เหตุผล: เดินทีละพิกเซลจริงบน
@@ -792,28 +614,11 @@ void runDrawMode() {
 /// ล้างภาพที่วาดไว้ใน Draw mode ทิ้งทั้งหมด (กลับเป็นจอดำล้วน) - ต้องกด SW_OK ยืนยันอีกครั้งกันกดพลาด
 /// เหมือน runClearOldScore() (แยกฟังก์ชันเพราะคนละความหมายกัน: อันนี้แค่ล้าง RAM ธรรมดา ไม่ใช่ NVS)
 void runClearDrawMode() {
-  showDisplayMessage("Clear drawing?", "OK=yes  BACK=no");
-
-  while (btnOk.isPressed() || btnBack.isPressed()) { delay(20); }
-  btnOk.lastPressed = false;
-  btnBack.lastPressed = false;
-
-  while (true) {
-    if (btnBack.consumeJustPressed()) {
-      Serial.println("[Draw] ยกเลิกการล้างภาพ");
-      return;
-    }
-    if (btnOk.consumeJustPressed()) {
-      for (unsigned int i = 0; i < sizeof(drawBuffer); i++) {
-        drawBuffer[i] = 0;
-      }
-      Serial.println("[Draw] ล้างภาพวาดแล้ว");
-      showDisplayMessage("Drawing cleared", "");
-      delay(1000);
-      return;
-    }
-    delay(20);
-  }
+  if (!confirmScreen("Clear drawing?", "Your drawing", "will be erased")) return;
+  for (unsigned int i = 0; i < sizeof(drawBuffer); i++) drawBuffer[i] = 0;
+  Serial.println("[Draw] ล้างภาพวาดแล้ว");
+  showDisplayMessage("Drawing cleared", "");
+  delay(800);
 }
 
 /// อ่านค่าพิกเซลจากภาพใน PROGMEM (pic ที่แปลงมาจาก Pic Mode Editor artifact - ดู pics.h) แพ็คบิตแบบ

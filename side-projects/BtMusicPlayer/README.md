@@ -1,5 +1,9 @@
 # BtMusicPlayer
 
+> **พักโปรเจกต์ไว้ (2026-12-02):** บอร์ด Friend Robot HiFi 1.1 จอทับเสาอากาศ สัญญาณ Bluetooth สะดุดตั้งแต่ ~30cm
+> และหลังเพิ่ม WiFi RAM ตึงมาก - งานต่อไปย้ายไป [PocketGadget](../PocketGadget) (ไม่มี BT) ส่วนเครื่องเล่นเพลง
+> ตั้งใจทำใหม่บน ESP32-S3 + โมดูล Bluetooth Classic แยก (วางเสาอากาศให้โล่ง) โค้ดนี้ยังใช้เป็นต้นแบบได้
+
 **Gadget บนบอร์ด Friend Robot HiFi 1.1:** เปิดเครื่องมาหน้า **Home** (ยังไม่เปิด Bluetooth/ESP-NOW) เลือก
 - **Music (Bluetooth)** - เครื่องเล่นเพลง (รายละเอียดข้างล่าง)
 - **Lamp** - รีโมทไฟ [RfidLamp](../RfidLamp) ผ่าน ESP-NOW: OK = สลับ, `<` = ปิด, `>` = เปิด, BACK = กลับ Home

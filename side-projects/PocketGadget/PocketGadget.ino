@@ -6,9 +6,8 @@
   - 2026-12-02
 
   เปิดเครื่อง -> Home:
-    Games      = เมนูของเล่นเดิมทั้งหมด (Dino, Pong, Flappy, TicTacToe, Lights Out, Draw, ... + Settings/Stats)
+    Games      = รายการเกม/ของเล่นเดิมทั้งหมด (Dino, Pong, Flappy, ... + Settings/Stats) - ตัด Tamagotchi ออกแล้ว
     Fisch      = เกมตกปลา (ทางลัด)
-    Pet        = Tamagotchi (ทางลัด)
     Lamp       = รีโมทไฟ RfidLamp: OK สลับ, < ปิด, > เปิด, BACK กลับ (ดู lamp_remote.h)
     Display    = ความสว่าง Bright/Dim/Night + เวลาดับจอเอง
     Screen off = ดับจอทันที (กดปุ่มไหนก็ได้เพื่อปลุก)
@@ -202,6 +201,12 @@ void drawList(const char* title, const char* const* items, int count, int cursor
   display.setTextColor(SSD1306_WHITE);
   display.setCursor(0, 0);
   display.print(title);
+  if (count > VISIBLE_ROWS) { // เช่น "3/16" ชิดขวา เว้นที่ให้ลูกศรเลื่อน
+    char pos[8];
+    snprintf(pos, sizeof(pos), "%d/%d", cursor + 1, count);
+    display.setCursor(119 - strlen(pos) * 6, 0);
+    display.print(pos);
+  }
   display.drawFastHLine(0, 10, 128, SSD1306_WHITE);
   if (scrollTop > 0) display.fillTriangle(122, 3, 126, 3, 124, 0, SSD1306_WHITE);
   if (scrollTop + VISIBLE_ROWS < count) display.fillTriangle(122, 5, 126, 5, 124, 8, SSD1306_WHITE);
@@ -224,13 +229,37 @@ void drawList(const char* title, const char* const* items, int count, int cursor
   display.display();
 }
 
+/// หน้ายืนยันแบบเดียวทั้งโปรเจกต์ (ล้างคะแนน/ภาพวาด ฯลฯ) - OK = true, BACK = false
+bool confirmScreen(const char* title, const char* line1, const char* line2) {
+  if (displayReady) {
+    display.clearDisplay();
+    display.setTextSize(1);
+    display.setTextColor(SSD1306_WHITE);
+    display.setCursor(0, 0);
+    display.print(title);
+    display.drawFastHLine(0, 10, 128, SSD1306_WHITE);
+    display.setCursor(12, 24);
+    display.print(line1);
+    display.setCursor(12, 34);
+    display.print(line2);
+    display.setCursor(0, 56);
+    display.print("OK: yes    BACK: no");
+    display.display();
+  }
+  waitButtonsReleased();
+  while (true) {
+    if (btnBack.consumeJustPressed()) return false;
+    if (btnOk.consumeJustPressed()) return true;
+    delay(20);
+  }
+}
+
 // ================================================================
 // ของเล่นจาก RemoteLockKnob + รีโมทไฟ
 // ================================================================
 #include "others_games_arcade.h"  // Mini Dino, Pong, DVD Bounce, Flappy Block
 #include "others_games_board.h"   // Tic-Tac-Toe, Game of Life, Lights Out, Wire Connect
 #include "others_games_casual.h"  // Magic 8-Ball, Dice Roller, Rock Paper Scissors, Slot Machine
-#include "others_tamagotchi.h"    // Tamagotchi
 #include "fisch_game.h"           // Fisch
 #include "others_menu.h"          // เมนู Games (เดิมชื่อ Others) + Settings + Device Stats + Draw/GIF
 #include "lamp_remote.h"          // รีโมทไฟ RfidLamp ผ่าน ESP-NOW
@@ -275,7 +304,7 @@ void runDisplaySettings() {
 // ================================================================
 // Home
 // ================================================================
-const char* const HOME_ITEMS[] = {"Games", "Fisch", "Pet", "Lamp", "Display", "Screen off"};
+const char* const HOME_ITEMS[] = {"Games", "Fisch", "Lamp", "Display", "Screen off"};
 const int HOME_COUNT = sizeof(HOME_ITEMS) / sizeof(HOME_ITEMS[0]);
 int homeCursor = 0;
 int homeScrollTop = 0;
@@ -335,12 +364,11 @@ void loop() {
     switch (homeCursor) {
       case 0: runOthersMenu(); break;
       case 1: runFischGame(); break;
-      case 2: runTamagotchi(); break;
-      case 3: runLampRemote(); break;
-      case 4: runDisplaySettings(); break;
-      case 5: setScreenOn(false); break;
+      case 2: runLampRemote(); break;
+      case 3: runDisplaySettings(); break;
+      case 4: setScreenOn(false); break;
     }
-    if (homeCursor <= 2) recoverDisplayIfNeeded(); // ออกจากเกม -> re-init จอแบบเมนูเดิม
+    if (homeCursor <= 1) recoverDisplayIfNeeded(); // ออกจากเกม -> re-init จอแบบเมนูเดิม
     waitButtonsReleased();
   }
   delay(30);
