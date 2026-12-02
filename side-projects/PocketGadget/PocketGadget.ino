@@ -1,0 +1,347 @@
+/*
+  PocketGadget - gadget บนบอร์ด Friend Robot HiFi 1.1 (ESP32-D0WDQ6, จอ OLED SSD1306 128x64, ปุ่ม 13/14/25/36)
+
+  รวมของเล่นจาก RemoteLockKnob (ตัดส่วนรีโมทล็อกห้อง/WiFi/TLS ออก) + รีโมทไฟ RfidLamp ผ่าน ESP-NOW
+  + ระบบพักจอ จาก BtMusicPlayer (ตัด Bluetooth/MP3 ออก - บอร์ดนี้จอทับเสาอากาศ สัญญาณ BT ไปไม่ถึง)
+  - 2026-12-02
+
+  เปิดเครื่อง -> Home:
+    Games      = เมนูของเล่นเดิมทั้งหมด (Dino, Pong, Flappy, TicTacToe, Lights Out, Draw, ... + Settings/Stats)
+    Fisch      = เกมตกปลา (ทางลัด)
+    Pet        = Tamagotchi (ทางลัด)
+    Lamp       = รีโมทไฟ RfidLamp: OK สลับ, < ปิด, > เปิด, BACK กลับ (ดู lamp_remote.h)
+    Display    = ความสว่าง Bright/Dim/Night + เวลาดับจอเอง
+    Screen off = ดับจอทันที (กดปุ่มไหนก็ได้เพื่อปลุก)
+
+  พักจอ (ทำงานทุกหน้า ทุกเกม เพราะฝังไว้ใน Button::isPressed ที่ทุกเกมเรียกอยู่แล้ว):
+    ไม่ได้แตะปุ่มเกินเวลาที่ตั้ง = ดับจอ / จอดับอยู่กดปุ่มแรก = แค่ปลุกจอ ปุ่มนั้นไม่ทำคำสั่ง
+
+  Library: Adafruit SSD1306 + Adafruit GFX (Library Manager) - ไม่ต้องลงอะไรเพิ่ม
+  Board: ESP32 Dev Module (esp32 core 3.3.x), Partition Scheme: Default ก็พอ (ไม่มีเพลงแล้ว)
+  secrets.h (ไม่บังคับ): LAMP_SECRET ให้ตรงกับ RfidLamp - ไม่มีก็ compile ได้ โหมด Lamp ใช้รหัสตัวอย่าง
+
+  คะแนน/สถานะเกมใช้ NVS ชื่อเดิมของ RemoteLockKnob (dino, pong, flappy, settings, ...) - flash ตัวนี้ทับ
+  RemoteLockKnob แล้วคะแนนเดิมยังอยู่
+*/
+
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <Preferences.h>
+#include <esp_mac.h>          // esp_read_mac - หน้า Stats: Lamp
+#include <Fonts/Picopixel.h>  // Fisch ใช้ฟอนต์เล็ก
+
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_I2C_ADDRESS 0x3C
+
+const bool ENABLE_DISPLAY = true;
+
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+bool displayReady = false;
+
+const int BTN_PREV_PIN = 13; // `<`
+const int BTN_NEXT_PIN = 14; // `>`
+const int BTN_BACK_PIN = 25; // back
+const int SW_OK_PIN = 36;    // OK - GPIO 34-39 ไม่มี pull-up ในตัว ใช้ pull-up ที่บอร์ดต่อไว้
+const int BUZZER_PIN = 4;    // active buzzer - ห้ามใช้ tone() ขับด้วย digitalWrite เท่านั้น (ดู RemoteLockKnob)
+
+bool soundEnabled = true;          // Games > Settings > Sound (NVS "settings")
+bool slotAnimationEnabled = true;  // Games > Settings > Slot Animation
+unsigned long totalButtonPresses = 0;
+
+Preferences gadgetPrefs; // namespace "gadget": bright, offidx, lampch
+
+// ================================================================
+// พักจอ - ต้องอยู่ก่อน Button เพราะ Button::isPressed เรียกใช้
+// ================================================================
+const char* BRIGHT_NAMES[] = {"Bright", "Dim", "Night"};
+const uint16_t OFF_SECS[] = {15, 30, 60, 300, 0};
+const char* OFF_NAMES[] = {"15s", "30s", "1 min", "5 min", "Never"};
+const int OFF_COUNT = sizeof(OFF_SECS) / sizeof(OFF_SECS[0]);
+
+uint8_t brightLevel = 0; // 0 Bright, 1 Dim, 2 Night
+uint8_t offIdx = 1;      // 30s
+bool screenOn = true;
+unsigned long lastActivity = 0;
+
+/// ลด contrast อย่างเดียว SSD1306 ยังสว่างมาก - ลด precharge กับ VCOMH ด้วยจะมืดลงอีกเยอะ
+/// Bright = ค่าเริ่มต้นของ Adafruit_SSD1306 (SWITCHCAPVCC), Dim/Night ตั้งเอง ยังไม่ได้ลองกับจอจริง
+void applyBrightness() {
+  if (!displayReady) return;
+  static const uint8_t CONTRAST[3] = {0xCF, 0x20, 0x00};
+  static const uint8_t PRECHARGE[3] = {0xF1, 0x22, 0x11};
+  static const uint8_t VCOMH[3] = {0x40, 0x20, 0x00};
+  display.ssd1306_command(SSD1306_SETCONTRAST);
+  display.ssd1306_command(CONTRAST[brightLevel]);
+  display.ssd1306_command(SSD1306_SETPRECHARGE);
+  display.ssd1306_command(PRECHARGE[brightLevel]);
+  display.ssd1306_command(SSD1306_SETVCOMDETECT);
+  display.ssd1306_command(VCOMH[brightLevel]);
+}
+
+void setScreenOn(bool on) {
+  screenOn = on;
+  lastActivity = millis();
+  if (displayReady) display.ssd1306_command(on ? SSD1306_DISPLAYON : SSD1306_DISPLAYOFF);
+}
+
+/// ดับจอเมื่อไม่ได้แตะเกินเวลาที่ตั้ง - เรียกจาก Button::isPressed (ทุกเกม/เมนูเรียกถี่อยู่แล้ว)
+void screenPowerTick() {
+  uint16_t secs = OFF_SECS[offIdx];
+  if (screenOn && secs > 0 && millis() - lastActivity > (unsigned long)secs * 1000UL) setScreenOn(false);
+}
+
+// ================================================================
+// ปุ่ม - API เดียวกับ RemoteLockKnob (เกมทุกตัวเรียก isPressed/consumeJustPressed/lastPressed ตรงๆ)
+// เพิ่ม: กดตอนจอดับ = ปลุกจอแล้ว "กลืน" การกดนั้นจนกว่าจะปล่อย (isPressed คืน false ตลอดช่วงนั้น)
+// ================================================================
+struct Button {
+  int pin;
+  bool activeLow;
+  bool lastPressed = false;
+  bool ignoreUntilRelease = false;
+
+  bool rawPressed() {
+    int raw = digitalRead(pin);
+    return activeLow ? (raw == LOW) : (raw == HIGH);
+  }
+
+  bool isPressed() {
+    bool pressed = rawPressed();
+    if (ignoreUntilRelease) {
+      if (!pressed) ignoreUntilRelease = false;
+      return false;
+    }
+    if (pressed) {
+      if (!screenOn) {
+        setScreenOn(true);
+        ignoreUntilRelease = true;
+        return false;
+      }
+      lastActivity = millis();
+    }
+    screenPowerTick();
+    return pressed;
+  }
+
+  /// true เฉพาะ "เพิ่งกด" (rising edge) ไม่ใช่ตอนกดค้าง
+  bool consumeJustPressed() {
+    bool pressed = isPressed();
+    bool justPressed = pressed && !lastPressed;
+    lastPressed = pressed;
+    if (justPressed) totalButtonPresses++;
+    return justPressed;
+  }
+};
+
+Button btnPrev = {BTN_PREV_PIN, true};
+Button btnNext = {BTN_NEXT_PIN, true};
+Button btnBack = {BTN_BACK_PIN, true};
+Button btnOk = {SW_OK_PIN, true};
+
+/// รอให้ปล่อยปุ่มที่ใช้เข้ามาหน้านี้ก่อน กันกดเดียวทะลุไปทำคำสั่งในหน้าถัดไป (แพทเทิร์นเดียวกับเมนูเดิม)
+void waitButtonsReleased() {
+  while (btnPrev.isPressed() || btnNext.isPressed() || btnBack.isPressed() || btnOk.isPressed()) delay(20);
+  btnPrev.lastPressed = btnNext.lastPressed = btnBack.lastPressed = btnOk.lastPressed = false;
+}
+
+// ================================================================
+// เสียง / จอ - ฟังก์ชันที่ไฟล์เกมทุกไฟล์เรียกใช้
+// ================================================================
+void playBeep(unsigned int durationMs) {
+  if (!soundEnabled) return;
+  digitalWrite(BUZZER_PIN, HIGH);
+  delay(durationMs);
+  digitalWrite(BUZZER_PIN, LOW);
+}
+
+void playBeepPattern(int count, unsigned int onMs, unsigned int offMs) {
+  if (!soundEnabled) return;
+  for (int i = 0; i < count; i++) {
+    digitalWrite(BUZZER_PIN, HIGH);
+    delay(onMs);
+    digitalWrite(BUZZER_PIN, LOW);
+    if (i < count - 1) delay(offMs);
+  }
+}
+
+void showDisplayMessage(const char* line1, const char* line2) {
+  if (!displayReady) return;
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setCursor(0, 24);
+  display.println(line1);
+  display.setCursor(0, 36);
+  display.println(line2);
+  display.display();
+}
+
+/// re-init จอหลังออกจากของเล่นที่ redraw ถี่ๆ (กันจอเพี้ยนค้าง - ของเดิมจาก RemoteLockKnob)
+/// display.begin() รีเซ็ตความสว่าง/เปิดจอกลับ -> ต้องตั้งความสว่างและสถานะดับจอคืนทุกครั้ง
+void recoverDisplayIfNeeded() {
+  if (!ENABLE_DISPLAY) return;
+  displayReady = display.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDRESS);
+  if (displayReady) {
+    display.setTextColor(SSD1306_WHITE);
+    applyBrightness();
+    if (!screenOn) display.ssd1306_command(SSD1306_DISPLAYOFF);
+  }
+}
+
+// รายการเลื่อนได้แบบแถบไฮไลต์ (Home / Display) - เกมเดิมใช้ showDisplayMessage แบบ 2 บรรทัดของตัวเอง
+const int VISIBLE_ROWS = 5;
+
+void drawList(const char* title, const char* const* items, int count, int cursor, int& scrollTop,
+              const char* footer) {
+  if (!displayReady) return;
+  if (cursor < scrollTop) scrollTop = cursor;
+  if (cursor >= scrollTop + VISIBLE_ROWS) scrollTop = cursor - VISIBLE_ROWS + 1;
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0, 0);
+  display.print(title);
+  display.drawFastHLine(0, 10, 128, SSD1306_WHITE);
+  if (scrollTop > 0) display.fillTriangle(122, 3, 126, 3, 124, 0, SSD1306_WHITE);
+  if (scrollTop + VISIBLE_ROWS < count) display.fillTriangle(122, 5, 126, 5, 124, 8, SSD1306_WHITE);
+  for (int row = 0; row < VISIBLE_ROWS && scrollTop + row < count; row++) {
+    int i = scrollTop + row;
+    int y = 13 + row * 10;
+    if (i == cursor) {
+      display.fillRect(0, y - 1, 128, 10, SSD1306_WHITE);
+      display.setTextColor(SSD1306_BLACK);
+    }
+    display.setCursor(2, y);
+    display.print(items[i]);
+    display.setTextColor(SSD1306_WHITE);
+  }
+  if (footer) {
+    // footer ทับแถวล่างสุดได้ถ้ารายการเต็ม 5 แถว - ใช้เฉพาะหน้าที่รายการไม่ถึง
+    display.setCursor(0, 56);
+    display.print(footer);
+  }
+  display.display();
+}
+
+// ================================================================
+// ของเล่นจาก RemoteLockKnob + รีโมทไฟ
+// ================================================================
+#include "others_games_arcade.h"  // Mini Dino, Pong, DVD Bounce, Flappy Block
+#include "others_games_board.h"   // Tic-Tac-Toe, Game of Life, Lights Out, Wire Connect
+#include "others_games_casual.h"  // Magic 8-Ball, Dice Roller, Rock Paper Scissors, Slot Machine
+#include "others_tamagotchi.h"    // Tamagotchi
+#include "fisch_game.h"           // Fisch
+#include "others_menu.h"          // เมนู Games (เดิมชื่อ Others) + Settings + Device Stats + Draw/GIF
+#include "lamp_remote.h"          // รีโมทไฟ RfidLamp ผ่าน ESP-NOW
+
+// ================================================================
+// Display settings
+// ================================================================
+void runDisplaySettings() {
+  int cursor = 0, scrollTop = 0;
+  bool dirty = true; // วาดใหม่เฉพาะตอนมีอะไรเปลี่ยน (ส่งภาพทั้งจอทาง I2C ใช้เวลา ~25ms ต่อครั้ง)
+  waitButtonsReleased();
+  while (true) {
+    if (dirty) {
+      char l0[24], l1[24];
+      snprintf(l0, sizeof(l0), "Brightness: %s", BRIGHT_NAMES[brightLevel]);
+      snprintf(l1, sizeof(l1), "Screen off: %s", OFF_NAMES[offIdx]);
+      const char* items[] = {l0, l1, "Back"};
+      drawList("Display", items, 3, cursor, scrollTop, "OK: change");
+      dirty = false;
+    }
+
+    if (btnNext.consumeJustPressed()) { cursor = (cursor + 1) % 3; dirty = true; }
+    if (btnPrev.consumeJustPressed()) { cursor = (cursor + 2) % 3; dirty = true; }
+    if (btnBack.consumeJustPressed()) return;
+    if (btnOk.consumeJustPressed()) {
+      dirty = true;
+      if (cursor == 0) {
+        brightLevel = (brightLevel + 1) % 3;
+        applyBrightness(); // เห็นผลทันที
+        gadgetPrefs.putUChar("bright", brightLevel);
+      } else if (cursor == 1) {
+        offIdx = (offIdx + 1) % OFF_COUNT;
+        gadgetPrefs.putUChar("offidx", offIdx);
+      } else {
+        return;
+      }
+    }
+    delay(30);
+  }
+}
+
+// ================================================================
+// Home
+// ================================================================
+const char* const HOME_ITEMS[] = {"Games", "Fisch", "Pet", "Lamp", "Display", "Screen off"};
+const int HOME_COUNT = sizeof(HOME_ITEMS) / sizeof(HOME_ITEMS[0]);
+int homeCursor = 0;
+int homeScrollTop = 0;
+
+void setup() {
+  Serial.begin(115200);
+  randomSeed(micros());
+  Serial.println();
+  Serial.println("=== PocketGadget ===");
+
+  Preferences settingsPrefs;
+  settingsPrefs.begin("settings", true);
+  soundEnabled = settingsPrefs.getBool("soundOn", true);
+  slotAnimationEnabled = settingsPrefs.getBool("slotAnim", true);
+  settingsPrefs.end();
+
+  gadgetPrefs.begin("gadget", false);
+  brightLevel = gadgetPrefs.getUChar("bright", 0);
+  if (brightLevel > 2) brightLevel = 0;
+  offIdx = gadgetPrefs.getUChar("offidx", 1);
+  if (offIdx >= OFF_COUNT) offIdx = 1;
+
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(BUZZER_PIN, LOW);
+  pinMode(BTN_PREV_PIN, INPUT_PULLUP);
+  pinMode(BTN_NEXT_PIN, INPUT_PULLUP);
+  pinMode(BTN_BACK_PIN, INPUT_PULLUP);
+  pinMode(SW_OK_PIN, INPUT);
+
+  if (ENABLE_DISPLAY) {
+    Wire.begin();
+    Wire.setTimeOut(50); // กัน I2C ค้างทั้งโปรแกรมถ้าจอ/สายมีปัญหา (สายจัมเปอร์ก็ด้วย)
+    displayReady = display.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDRESS);
+    if (displayReady) {
+      display.setTextColor(SSD1306_WHITE);
+      applyBrightness();
+    } else {
+      Serial.println("[warn] เปิดจอ OLED ไม่สำเร็จ (เช็คสาย I2C / address 0x3C)");
+    }
+  }
+  lastActivity = millis();
+  Serial.printf("free heap: %u bytes\n", ESP.getFreeHeap());
+}
+
+bool homeDirty = true; // วาด Home ใหม่เฉพาะตอนเปลี่ยน / กลับมาจากหน้าอื่น
+
+void loop() {
+  if (homeDirty) {
+    drawList("PocketGadget", HOME_ITEMS, HOME_COUNT, homeCursor, homeScrollTop, nullptr);
+    homeDirty = false;
+  }
+
+  if (btnNext.consumeJustPressed()) { homeCursor = (homeCursor + 1) % HOME_COUNT; homeDirty = true; }
+  if (btnPrev.consumeJustPressed()) { homeCursor = (homeCursor - 1 + HOME_COUNT) % HOME_COUNT; homeDirty = true; }
+  if (btnOk.consumeJustPressed()) {
+    homeDirty = true;
+    switch (homeCursor) {
+      case 0: runOthersMenu(); break;
+      case 1: runFischGame(); break;
+      case 2: runTamagotchi(); break;
+      case 3: runLampRemote(); break;
+      case 4: runDisplaySettings(); break;
+      case 5: setScreenOn(false); break;
+    }
+    if (homeCursor <= 2) recoverDisplayIfNeeded(); // ออกจากเกม -> re-init จอแบบเมนูเดิม
+    waitButtonsReleased();
+  }
+  delay(30);
+}

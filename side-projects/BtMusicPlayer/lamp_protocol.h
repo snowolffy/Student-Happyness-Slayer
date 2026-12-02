@@ -1,5 +1,5 @@
-// ข้อความ ESP-NOW ระหว่างรีโมท (BtMusicPlayer, ESP32) กับไฟ (RfidLamp, ESP8266)
-// ⚠️ ไฟล์นี้มี 2 สำเนา: side-projects/BtMusicPlayer/ และ side-projects/RfidLamp/ - แก้ต้องแก้ให้เหมือนกันทั้งคู่
+// ข้อความ ESP-NOW ระหว่างรีโมท (PocketGadget/BtMusicPlayer, ESP32) กับไฟ (RfidLamp, ESP8266)
+// ⚠️ ไฟล์นี้มี 3 สำเนา: side-projects/PocketGadget/, BtMusicPlayer/ และ RfidLamp/ - แก้ต้องแก้ให้เหมือนกันทุกตัว
 //    (Arduino IDE ดึงไฟล์ข้ามโฟลเดอร์ sketch ไม่ได้)
 //
 // ความปลอดภัย: ทุกข้อความต้องมี LAMP_SECRET ตรงกัน (ตั้งใน secrets.h ทั้งสองฝั่ง) + ไฟเลือกรับเฉพาะ MAC
