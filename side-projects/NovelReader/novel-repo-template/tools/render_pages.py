@@ -26,9 +26,15 @@ import os
 import re
 import struct
 import sys
+import unicodedata
 
 from PIL import Image, ImageDraw, ImageFont, features
 from pythainlp.tokenize import word_tokenize
+
+try:
+    from fontTools.ttLib import TTFont
+except ImportError:
+    sys.exit("ต้องติดตั้ง fonttools: pip install fonttools")
 
 W, H = 128, 64
 LEFT = 1
@@ -45,7 +51,13 @@ DEFAULTS = {
     "mode": "mono",          # mono = ขาวดำล้วน (FreeType), gray = วาดเทาแล้วตัดที่ threshold (เส้นหนาขึ้น)
     "threshold": "110",      # ใช้กับ mode = gray เท่านั้น (ต่ำ = เส้นหนา)
     "paragraph": "gap",      # gap = เว้นบรรทัดว่างคั่นย่อหน้า, indent = ย่อหน้าเข้าแทน (ประหยัด ~15% หน้า)
+    # ฟอนต์สำรองสำหรับตัวที่ฟอนต์หลักไม่มี (emoji, kaomoji ┻━┻ ಠ_ಠ ツ ★ ♪) ลองตามลำดับ
+    # รูปแบบ: path:ขนาด:เลื่อนแนวตั้ง(px) คั่นด้วย , - ไฟล์ไม่มีก็ข้าม (เทียบจริงกับผู้ใช้ 2026-12-03:
+    # Noto Emoji 13 + Unifont 16 ชัดสุดบน 128x64)
+    "fallback": "fonts/NotoEmoji.ttf:13:1, /usr/share/fonts/opentype/unifont/unifont.otf:16:-1",
 }
+# ตัวอักษรที่ต้องอยู่ฟอนต์เดียวกับตัวก่อนหน้า (วรรณยุกต์/เครื่องหมายผสม, ตัวเลือกรูปแบบ emoji, ZWJ)
+ATTACH_PREV = {"\uFE0E", "\uFE0F", "\u200D"}
 # ใช้วัดว่าวรรณยุกต์ซ้อนสระบนสูงสุดอยู่ตรงไหน (ตั้งค่า top อัตโนมัติ)
 TALLEST_STACK = "ปั้ฟื้ฝั่งกั๊ก"
 
@@ -88,10 +100,71 @@ class Config:
         if self.paragraph not in ("gap", "indent"):
             sys.exit("render.conf: paragraph ต้องเป็น gap หรือ indent")
         self.font_path = font_path
+        self.main_cmap = set(TTFont(font_path).getBestCmap())
+        self.fallbacks = []  # (font, cmap, dy, ชื่อ)
+        for item in (x.strip() for x in v["fallback"].split(",")):
+            if not item:
+                continue
+            path, size, dy = item.rsplit(":", 2)
+            path = path if os.path.isabs(path) else os.path.join(src, path)
+            if not os.path.exists(path):
+                print(f"(ข้ามฟอนต์สำรอง {path} - ไม่มีไฟล์)")
+                continue
+            font = ImageFont.truetype(path, int(size), layout_engine=ImageFont.Layout.RAQM)
+            self.fallbacks.append((font, set(TTFont(path).getBestCmap()), int(dy), os.path.basename(path)))
+        self._pick = {}
 
     def describe(self):
+        fb = ", ".join(f"{n}" for _, _, _, n in self.fallbacks) or "-"
         return (f"{os.path.basename(self.font_path)} {self.size}px, {self.lines} บรรทัด/หน้า "
-                f"(ระยะ {self.pitch}px, top {self.top}), {self.mode}, ย่อหน้า {self.paragraph}")
+                f"(ระยะ {self.pitch}px, top {self.top}), {self.mode}, ย่อหน้า {self.paragraph}, สำรอง: {fb}")
+
+    def _font_index(self, ch):
+        """-1 = ฟอนต์หลัก, 0.. = ฟอนต์สำรองตัวที่เท่าไหร่ (ไม่มีที่ไหนเลย = ฟอนต์หลัก -> กล่อง)"""
+        if ch in self._pick:
+            return self._pick[ch]
+        cp = ord(ch)
+        idx = -1
+        if cp not in self.main_cmap and not ch.isspace():
+            for i, (_, cmap, _, _) in enumerate(self.fallbacks):
+                if cp in cmap:
+                    idx = i
+                    break
+        self._pick[ch] = idx
+        return idx
+
+    def segments(self, text, bold):
+        """แบ่งข้อความเป็นช่วงตามฟอนต์ที่ต้องใช้ -> [(ข้อความ, font, dy, ใช้ fake bold?)]"""
+        segs = []
+        for ch in text:
+            if segs and (unicodedata.combining(ch) or ch in ATTACH_PREV):
+                idx = segs[-1][0]
+            else:
+                idx = self._font_index(ch)
+            if segs and segs[-1][0] == idx:
+                segs[-1][1] += ch
+            else:
+                segs.append([idx, ch])
+        out = []
+        for idx, t in segs:
+            if idx < 0:
+                out.append((t, self.font_bold if bold else self.font, 0, bold and self.fake_bold))
+            else:
+                font, _, dy, _ = self.fallbacks[idx]
+                out.append((t, font, dy, False))
+        return out
+
+    def width(self, text, bold=False):
+        return sum(f.getlength(t) + (1 if fb else 0) for t, f, _, fb in self.segments(text, bold))
+
+    def draw(self, d, x, y, text, bold, fill):
+        """วาดข้อความ (เลือกฟอนต์ทีละช่วง) คืน x ถัดไป"""
+        for t, f, dy, fb in self.segments(text, bold):
+            d.text((x, y + dy), t, font=f, fill=fill)
+            if fb:
+                d.text((x + 1, y + dy), t, font=f, fill=fill)
+            x += f.getlength(t) + (1 if fb else 0)
+        return x
 
     def new_canvas(self, w, h):
         return Image.new("1" if self.mode == "mono" else "L", (w, h), 0)
@@ -135,15 +208,26 @@ def tokens(text):
                 out[-1] += space + w
                 continue
         out.append(w)
-    return out
+    # อีโมติคอน/คำอังกฤษ/สัญลักษณ์ที่ติดกันไม่มีวรรค (0-0, T_T, ^_^, ಠ_ಠ, URL) = ก้อนเดียว ไม่หั่นข้ามบรรทัด
+    # (ตัวตัดคำแยก "0-0" เป็น 0 / - / 0 แล้วขึ้นบรรทัดใหม่กลางหน้า - เจอจริง 2026-12-03)
+    merged = []
+    for w in out:
+        if merged and not w.isspace() and not merged[-1].isspace() and not THAI.search(w) and not THAI.search(merged[-1]):
+            merged[-1] += w
+        else:
+            merged.append(w)
+    return merged
 
 
-def split_long(word, font, maxw):
+THAI = re.compile(r"[\u0E00-\u0E7F]")
+
+
+def split_long(word, measure, maxw):
     """คำเดียวยาวเกินบรรทัด (เช่น URL) -> หั่นตามกลุ่มอักษร ไม่แยกสระ/วรรณยุกต์ออกจากพยัญชนะ"""
     clusters = re.findall(r".[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]*", word)
     parts, cur = [], ""
     for c in clusters:
-        if cur and font.getlength(cur + c) > maxw:
+        if cur and measure(cur + c) > maxw:
             parts.append(cur)
             cur = c
         else:
@@ -201,10 +285,9 @@ def layout_runs(runs, cfg, indent=0, bar=False, first_indent=0):
             lines.append(Line(merged, indent + (first_indent if not lines else 0), bar))
 
     for w, b in toks:
-        font = cfg.font_bold if b else cfg.font
         if not cur and w.isspace():
             continue  # ไม่ขึ้นบรรทัดด้วยช่องว่าง
-        ww = font.getlength(w) + (1 if b and cfg.fake_bold else 0)
+        ww = cfg.width(w, b)
         if curw + ww <= maxw:
             cur.append((w, b))
             curw += ww
@@ -215,11 +298,11 @@ def layout_runs(runs, cfg, indent=0, bar=False, first_indent=0):
         if w.isspace():
             continue
         if ww > maxw:
-            pieces = split_long(w, font, maxw)
+            pieces = split_long(w, lambda t, b=b: cfg.width(t, b), maxw)
             for piece in pieces[:-1]:
                 lines.append(Line([(piece, b)], indent, bar))
             w = pieces[-1]
-            ww = font.getlength(w)
+            ww = cfg.width(w, b)
         cur, curw = [(w, b)], ww
     flush()
     return lines
@@ -328,14 +411,10 @@ def render_lines(lines, cfg):
             y = cfg.top + n * cfg.pitch
             if line.bar:
                 d.line([(1, n * cfg.pitch + 1), (1, n * cfg.pitch + cfg.pitch - 2)], fill=fill)
-            width = sum((cfg.font_bold if b else cfg.font).getlength(t) for t, b in line.runs)
+            width = sum(cfg.width(t, b) for t, b in line.runs)
             x = (W - width) / 2 if line.center else LEFT + line.indent
             for text, bold in line.runs:
-                font = cfg.font_bold if bold else cfg.font
-                d.text((x, y), text, font=font, fill=fill)
-                if bold and cfg.fake_bold:
-                    d.text((x + 1, y), text, font=font, fill=fill)
-                x += font.getlength(text)
+                x = cfg.draw(d, x, y, text, bold, fill)
         pages.append(cfg.finish(img))
         i += cfg.lines
     return pages
@@ -343,14 +422,13 @@ def render_lines(lines, cfg):
 
 def render_strip(text, cfg):
     """แถบ 128x16 สำหรับชื่อตอน/ชื่อเรื่อง - ยาวเกินตัดท้ายใส่ …"""
-    font = cfg.font
     t = text.strip()
-    if font.getlength(t) > W - 2:
-        while t and font.getlength(t + "…") > W - 2:
+    if cfg.width(t) > W - 2:
+        while t and cfg.width(t + "…") > W - 2:
             t = t[:-1]
         t += "…"
     img = cfg.new_canvas(W, TITLE_H)
-    ImageDraw.Draw(img).text((LEFT, cfg.top), t, font=font, fill=255 if cfg.mode == "gray" else 1)
+    cfg.draw(ImageDraw.Draw(img), LEFT, cfg.top, t, False, 255 if cfg.mode == "gray" else 1)
     return cfg.finish(img)
 
 

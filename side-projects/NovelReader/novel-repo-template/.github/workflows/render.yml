@@ -17,17 +17,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install libraqm (จัดวางสระ/วรรณยุกต์ไทยให้ถูก) - ฟอนต์อยู่ใน fonts/ ของ repo นี้แล้ว
+      - name: Install libraqm (จัดวางสระ/วรรณยุกต์ไทยให้ถูก) + Unifont - ฟอนต์อื่นอยู่ใน fonts/ ของ repo นี้
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q libraqm0 libfribidi0
+          sudo apt-get install -y -q libraqm0 libfribidi0 fonts-unifont   # Unifont = ฟอนต์สำรอง kaomoji
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install Python packages
-        run: pip install "pillow>=10" "pythainlp==5.0.5"
+        run: pip install "pillow>=10" "pythainlp==5.0.5" fonttools
 
       - name: Render
         run: python tools/render_pages.py --out out --preview
