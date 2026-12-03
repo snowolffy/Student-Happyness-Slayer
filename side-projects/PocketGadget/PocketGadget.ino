@@ -7,8 +7,8 @@
 
   เปิดเครื่อง -> Home:
     Games      = รายการเกม/ของเล่นเดิมทั้งหมด (Dino, Pong, Flappy, ... + Settings/Stats) - ตัด Tamagotchi ออกแล้ว
-    Fisch      = เกมตกปลา (ทางลัด)
     Reader     = อ่านนิยายตัวเองจาก GitHub repo ส่วนตัว (Sync ผ่าน WiFi แล้วอ่านออฟไลน์ - ดู reader.h)
+    WiFi       = สแกน/เลือกวง/พิมพ์รหัสด้วยปุ่ม บันทึกบนบอร์ด 5 วง (ดู wifi_setup.h)
     Lamp       = รีโมทไฟ RfidLamp: OK สลับ, < ปิด, > เปิด, BACK กลับ (ดู lamp_remote.h)
     Display    = ความสว่าง Bright/Dim/Night + เวลาดับจอเอง
     Screen off = ดับจอทันที (กดปุ่มไหนก็ได้เพื่อปลุก)
@@ -30,7 +30,6 @@
 #include <Adafruit_SSD1306.h>
 #include <Preferences.h>
 #include <esp_mac.h>          // esp_read_mac - หน้า Stats: Lamp
-#include <Fonts/Picopixel.h>  // Fisch ใช้ฟอนต์เล็ก
 
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
@@ -262,9 +261,9 @@ bool confirmScreen(const char* title, const char* line1, const char* line2) {
 #include "others_games_arcade.h"  // Mini Dino, Pong, DVD Bounce, Flappy Block
 #include "others_games_board.h"   // Tic-Tac-Toe, Game of Life, Lights Out, Wire Connect
 #include "others_games_casual.h"  // Magic 8-Ball, Dice Roller, Rock Paper Scissors, Slot Machine
-#include "fisch_game.h"           // Fisch
 #include "others_menu.h"          // เมนู Games (เดิมชื่อ Others) + Settings + Device Stats + Draw/GIF
 #include "lamp_remote.h"          // รีโมทไฟ RfidLamp ผ่าน ESP-NOW
+#include "wifi_setup.h"           // ตั้ง WiFi บนบอร์ด (Reader ใช้ต่อเน็ต)
 #include "reader.h"               // อ่านนิยายจาก GitHub
 
 // ================================================================
@@ -307,7 +306,7 @@ void runDisplaySettings() {
 // ================================================================
 // Home
 // ================================================================
-const char* const HOME_ITEMS[] = {"Games", "Fisch", "Reader", "Lamp", "Display", "Screen off"};
+const char* const HOME_ITEMS[] = {"Games", "Reader", "Lamp", "WiFi", "Display", "Screen off"}; // Fisch ตัดออก 2026-12-03
 const int HOME_COUNT = sizeof(HOME_ITEMS) / sizeof(HOME_ITEMS[0]);
 int homeCursor = 0;
 int homeScrollTop = 0;
@@ -366,13 +365,13 @@ void loop() {
     homeDirty = true;
     switch (homeCursor) {
       case 0: runOthersMenu(); break;
-      case 1: runFischGame(); break;
-      case 2: runReader(); break;
-      case 3: runLampRemote(); break;
+      case 1: runReader(); break;
+      case 2: runLampRemote(); break;
+      case 3: runWifiSetup(); break;
       case 4: runDisplaySettings(); break;
       case 5: setScreenOn(false); break;
     }
-    if (homeCursor <= 1) recoverDisplayIfNeeded(); // ออกจากเกม -> re-init จอแบบเมนูเดิม
+    if (homeCursor == 0) recoverDisplayIfNeeded(); // ออกจากเกม -> re-init จอแบบเมนูเดิม
     waitButtonsReleased();
   }
   delay(30);

@@ -71,7 +71,7 @@ void runGifPlayerMenu();
 // ---------------------------------------------------------------------------
 // FORWARD DECLARATIONS - ฟังก์ชันจากไฟล์ others_*.h อื่นที่ runOthersMenu()/runOthersSettingsMenu()
 // เรียกเข้าไป (นิยามจริงอยู่คนละไฟล์ - ดู others_games_arcade.h / others_games_board.h /
-// others_games_casual.h / fisch_game.h)
+// others_games_casual.h)
 // ---------------------------------------------------------------------------
 void runMiniDinoGame();
 void runPong();
@@ -85,7 +85,6 @@ void runMagic8Ball();
 void runDiceRoller();
 void runRockPaperScissors();
 void runSlotMachine();
-void runFischGame();
 
 // 2026-09-17: ล้างคลังภาพ/GIF เก่าทั้งหมดทิ้ง (pics.h + gif_*.h ลบออกจากโปรเจกต์แล้ว) ตั้งใจเริ่มวาด
 // ใหม่ทั้งหมดผ่าน Pic Mode Editor artifact ตัวเดียว (ใช้ปุ่ม Export ในนั้น self-export ไฟล์ .h ได้เลย
@@ -113,7 +112,6 @@ const GameItem GAME_ITEMS[] = {
   {"Tic-Tac-Toe", runTicTacToe},
   {"Lights Out", runLightsOut},
   {"Wire Connect", runWireConnect},
-  {"Fisch", runFischGame},
   {"Draw mode", runDrawMode},
   {"Slot Machine", runSlotMachine},
   {"Dice Roll", runDiceRoller},

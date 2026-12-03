@@ -23,12 +23,13 @@ buzzer 4) - ของเล่นจาก [RemoteLockKnob](../RemoteLockKnob) (
 
 | หน้า | รายละเอียด |
 |---|---|
-| **Home** | Games, Fisch, Reader, Lamp, Display, Screen off |
-| **Games** | Mini Dino, Pong, Flappy Block · Tic-Tac-Toe, Lights Out, Wire Connect · Fisch · Draw mode, Slot Machine, Dice Roll, Rock Paper Scissors, Magic 8-Ball, DVD Bounce, Game of Life, GIF Player · Settings (จำตำแหน่งล่าสุด) |
+| **Home** | Games, Reader, Lamp, WiFi, Display, Screen off (Fisch ตัดออก 2026-12-03) |
+| **Games** | Mini Dino, Pong, Flappy Block · Tic-Tac-Toe, Lights Out, Wire Connect · Draw mode, Slot Machine, Dice Roll, Rock Paper Scissors, Magic 8-Ball, DVD Bounce, Game of Life, GIF Player · Settings (จำตำแหน่งล่าสุด) |
 | **Games > Settings** | Sound / Slot anim (โชว์ On/Off ในบรรทัด), ล้างคะแนน Dino/Pong/Flappy, Reset Slot credits, Clear drawing, Device Stats |
 | **ยืนยัน** | ทุกคำสั่งล้างข้อมูล: โชว์สิ่งที่จะหาย (เช่น `High score: 1250`) · OK = ใช่, BACK = ไม่ |
 | **Device Stats** | 5 หน้า: Lamp (MAC เครื่องนี้ + channel ไฟ), Session, High Scores, System, Library |
-| **Reader** | ชื่อเรื่อง + Continue (อ่านต่อจากที่ค้าง) / Sync / รายชื่อตอน · อ่าน: `<` `>` เปลี่ยนหน้า (ข้ามตอนเอง), OK โชว์ตอน/หน้า, BACK กลับ · ดู [NovelReader](../NovelReader) |
+| **Reader** | ชื่อเรื่อง + Continue (อ่านต่อจากที่ค้าง) / Sync / รายชื่อตอน · อ่าน: `<` `>` เปลี่ยนหน้า (ข้ามตอนเอง), **กดค้าง = เลื่อนรัว** (10 หน้า/วิ, ค้างเกิน 2 วิ 50 หน้า/วิ, หยุดที่ขอบตอน), OK โชว์ตอน/หน้า, BACK กลับ · ดู [NovelReader](../NovelReader) |
+| **WiFi** | `+ Scan & add` → เลือกวง → พิมพ์รหัส (`<` `>` เลือกตัวอักษร ค้าง = รัว, OK ใส่, OK ค้าง = เสร็จ, BACK ลบ, BACK ค้าง = ยกเลิก) → ต่อได้จริงถึงบันทึก (5 วง) · OK ที่วงที่บันทึก = ลืม · ตอนต่อเน็ตจะสแกนแล้วลองเฉพาะวงที่อยู่ใกล้ เรียงตามสัญญาณ |
 | **Lamp** | หลอดไฟ + ON/OFF · OK สลับ, `<` ปิด, `>` เปิด, BACK กลับ · หาไฟเองทุก channel |
 | **Display** | Brightness: Bright/Dim/Night · Screen off: 15s/30s/1 min/5 min/Never (จำข้ามการรีสตาร์ท) |
 
@@ -41,7 +42,8 @@ buzzer 4) - ของเล่นจาก [RemoteLockKnob](../RemoteLockKnob) (
 - `reader.h` - Reader: Sync จาก GitHub API (`github_ca.h` = root CA ของ GitHub) เก็บใน LittleFS อ่านออฟไลน์
 - `lamp_remote.h` - โหมด Lamp (เปิดวิทยุตอนเข้า ปิดตอนออก) · `lamp_protocol.h` มี 3 สำเนา (ที่นี่, BtMusicPlayer, RfidLamp)
 - `others_menu.h` - เมนู Games/Settings/Stats/Draw/GIF (ดัดแปลงจาก RemoteLockKnob)
-- `others_games_*.h`, `fisch_*.h`, `gif_fisch_loading.h` - เกม (copy จาก RemoteLockKnob ไม่ได้แก้)
+- `wifi_setup.h` - ตั้ง WiFi บนบอร์ด + gadgetConnectWifi (ใช้ทั้ง Reader)
+- `others_games_*.h` - เกม (copy จาก RemoteLockKnob ไม่ได้แก้) · Fisch ตัดออกแล้ว (ยังอยู่ใน RemoteLockKnob)
 
 ## สถานะ
 

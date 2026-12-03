@@ -14,7 +14,7 @@
 //   - ที่เต็ม = ลบตอนที่อยู่ห่างจากตอนที่กำลังอ่านมากที่สุด (ตอนก่อนหน้าโดนก่อน)
 //
 // secrets.h (#define - secrets.h เก่าที่มีแค่ LAMP_SECRET ยัง compile ได้ แค่โหลดไม่ได้):
-//   WIFI_SSID_1 / WIFI_PASS_1 (+ _2, _3 ไม่บังคับ - ลองตามลำดับ), GITHUB_TOKEN (fine-grained, Contents: Read-only),
+//   WiFi: ตั้งบนบอร์ดได้ที่ Home > WiFi (หรือ WIFI_SSID_1..3 ใน secrets.h), GITHUB_TOKEN (fine-grained, Contents: Read-only),
 //   NOVEL_OWNER, NOVEL_REPO, NOVEL_BRANCH (ปกติ "pages")
 
 #pragma once
@@ -160,35 +160,18 @@ bool novelUnpack(const uint8_t* in, size_t in_len, uint8_t* out, size_t out_len)
 }
 
 // ---------------------------------------------------------------- ดาวน์โหลด
+/// ตั้ง token/repo ใน secrets.h แล้วไหม (WiFi เช็คตอนต่อจริง - ตั้งบนบอร์ดได้)
 bool novelConfigured() {
-  return strlen(WIFI_SSID_1) > 0 && strlen(GITHUB_TOKEN) > 0 && strlen(NOVEL_OWNER) > 0 && strlen(NOVEL_REPO) > 0;
+  return strlen(GITHUB_TOKEN) > 0 && strlen(NOVEL_OWNER) > 0 && strlen(NOVEL_REPO) > 0;
 }
 
 // ช่วงที่ออนไลน์ (WiFi + TLS) - ใช้ซ้ำหลายไฟล์ ไม่ต้อง TLS handshake ใหม่ทุกไฟล์
 WiFiClientSecure* novelClient = nullptr;
 HTTPClient* novelHttp = nullptr;
 
+/// ต่อเน็ตผ่าน gadgetConnectWifi (wifi_setup.h): วงที่ตั้งบนบอร์ด + secrets.h ที่สแกนเจอ เรียงตามสัญญาณ
 bool novelConnectWifi() {
-  // เพิ่มวง: ใส่ใน 2 รายการนี้ + #ifndef ด้านบน + #define ใน secrets.h (วงที่ว่างไว้ "" ถูกข้าม)
-  const char* ssids[] = {WIFI_SSID_1, WIFI_SSID_2, WIFI_SSID_3};
-  const char* passes[] = {WIFI_PASS_1, WIFI_PASS_2, WIFI_PASS_3};
-  WiFi.mode(WIFI_STA);
-  for (int i = 0; i < (int)(sizeof(ssids) / sizeof(ssids[0])); i++) {
-    if (strlen(ssids[i]) == 0) continue;
-    showDisplayMessage("WiFi:", ssids[i]);
-    WiFi.begin(ssids[i], passes[i]);
-    unsigned long start = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) {
-      if (btnBack.consumeJustPressed()) return false;
-      delay(100);
-    }
-    if (WiFi.status() == WL_CONNECTED) {
-      Serial.printf("[Reader] WiFi ต่อแล้ว: %s\n", ssids[i]);
-      return true;
-    }
-    WiFi.disconnect();
-  }
-  return false;
+  return gadgetConnectWifi();
 }
 
 void novelGoOffline() {
@@ -202,14 +185,12 @@ void novelGoOffline() {
 bool novelGoOnline() {
   if (novelHttp) return true;
   if (!novelConfigured()) {
-    showDisplayMessage("Need internet", "fill secrets.h");
+    showDisplayMessage("No GitHub token", "fill secrets.h");
     delay(2000);
     return false;
   }
-  if (!novelConnectWifi()) {
-    showDisplayMessage("WiFi failed", "check secrets.h");
+  if (!novelConnectWifi()) { // gadgetConnectWifi แสดงเหตุผลบนจอเองแล้ว
     novelGoOffline();
-    delay(2000);
     return false;
   }
   showDisplayMessage("Online", "getting time...");
@@ -414,6 +395,8 @@ void runNovelRead(int ch, int page) {
   bool dirty = true;
   unsigned long overlayUntil = millis() + 1500; // เปิดมาโชว์ตำแหน่งแป๊บนึง
   int turns = 0;
+  int holdDir = 0;                 // กดค้าง: +1 ถัดไป, -1 ย้อน, 0 ไม่ได้ค้าง
+  unsigned long holdStart = 0, lastRepeat = 0;
 
   while (true) {
     if (dirty && displayReady) {
@@ -438,6 +421,26 @@ void runNovelRead(int ch, int page) {
       dirty = false;
     }
     if (overlayUntil && millis() >= overlayUntil) { overlayUntil = 0; dirty = true; }
+
+    // กดค้าง < / > = เลื่อนรัว: ค้าง 0.4 วิ เริ่มทีละหน้า (~10 หน้า/วิ), ค้างเกิน 2 วิ ทีละ 5 หน้า (~50 หน้า/วิ)
+    // ระหว่างค้างโชว์ตอน/หน้าตลอด และหยุดที่ขอบตอน (ไม่ข้ามตอน/ไม่โหลดเน็ตระหว่างรัว - ปล่อยแล้วกดอีกทีค่อยข้าม)
+    {
+      int dir = (btnNext.isPressed() ? 1 : 0) - (btnPrev.isPressed() ? 1 : 0);
+      if (dir != 0 && dir == holdDir && millis() - holdStart >= 400 && millis() - lastRepeat >= 100) {
+        int step = (millis() - holdStart >= 2000) ? 5 : 1;
+        int target = page + dir * step;
+        if (target < 0) target = 0;
+        if (target > novelPages(ch) - 1) target = novelPages(ch) - 1;
+        if (target != page) {
+          turns += abs(target - page);
+          page = target;
+          dirty = true;
+        }
+        overlayUntil = millis() + 800;
+        lastRepeat = millis();
+      }
+      if (dir != holdDir) { holdDir = dir; holdStart = millis(); lastRepeat = millis(); }
+    }
 
     if (btnNext.consumeJustPressed()) {
       if (page + 1 < novelPages(ch)) {
@@ -476,7 +479,7 @@ void runNovelRead(int ch, int page) {
       overlayUntil = millis() + 2000;
       dirty = true;
     }
-    if (turns >= 5) { // เซฟที่คั่นทุก 5 หน้า + ตอนออก/ข้ามตอน (ไม่เขียน flash ทุกหน้า)
+    if (turns >= 5 && holdDir == 0) { // เซฟที่คั่นทุก 5 หน้า (หลังปล่อยปุ่ม) + ตอนออก/ข้ามตอน
       novelSaveBookmark(ch, page);
       turns = 0;
     }
