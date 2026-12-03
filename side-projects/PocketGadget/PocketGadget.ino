@@ -80,10 +80,15 @@ void applyBrightness() {
   display.ssd1306_command(VCOMH[brightLevel]);
 }
 
+void ignoreHeldButtons(); // นิยามหลัง Button
+
 void setScreenOn(bool on) {
   screenOn = on;
   lastActivity = millis();
   if (displayReady) display.ssd1306_command(on ? SSD1306_DISPLAYON : SSD1306_DISPLAYOFF);
+  // บั๊กที่เจอจริง 2026-12-03: Home > Screen off แล้วจอติดกลับทันที เพราะนิ้วยังกด OK อยู่ตอนจอดับ
+  // -> Button::isPressed เห็นว่า "กดตอนจอดับ" = ปลุก  แก้: ปุ่มที่กดค้างอยู่ตอนดับ ไม่นับจนกว่าจะปล่อย
+  if (!on) ignoreHeldButtons();
 }
 
 /// ดับจอเมื่อไม่ได้แตะเกินเวลาที่ตั้ง - เรียกจาก Button::isPressed (ทุกเกม/เมนูเรียกถี่อยู่แล้ว)
@@ -139,6 +144,13 @@ Button btnPrev = {BTN_PREV_PIN, true};
 Button btnNext = {BTN_NEXT_PIN, true};
 Button btnBack = {BTN_BACK_PIN, true};
 Button btnOk = {SW_OK_PIN, true};
+
+void ignoreHeldButtons() {
+  Button* all[] = {&btnPrev, &btnNext, &btnBack, &btnOk};
+  for (Button* b : all) {
+    if (b->rawPressed()) b->ignoreUntilRelease = true;
+  }
+}
 
 /// รอให้ปล่อยปุ่มที่ใช้เข้ามาหน้านี้ก่อน กันกดเดียวทะลุไปทำคำสั่งในหน้าถัดไป (แพทเทิร์นเดียวกับเมนูเดิม)
 void waitButtonsReleased() {
