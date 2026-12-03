@@ -10,7 +10,7 @@
     Reader     = อ่านนิยายตัวเองจาก GitHub repo ส่วนตัว (Sync ผ่าน WiFi แล้วอ่านออฟไลน์ - ดู reader.h)
     WiFi       = สแกน/เลือกวง/พิมพ์รหัสด้วยปุ่ม บันทึกบนบอร์ด 5 วง (ดู wifi_setup.h)
     Lamp       = รีโมทไฟ RfidLamp: OK สลับ, < ปิด, > เปิด, BACK กลับ (ดู lamp_remote.h)
-    Display    = ความสว่าง Bright/Dim/Night + เวลาดับจอเอง
+    Display    = ความสว่าง 1-100% (แถบเลื่อน) + เวลาดับจอเอง
     Screen off = ดับจอทันที (กดปุ่มไหนก็ได้เพื่อปลุก)
 
   พักจอ (ทำงานทุกหน้า ทุกเกม เพราะฝังไว้ใน Button::isPressed ที่ทุกเกมเรียกอยู่แล้ว):
@@ -55,29 +55,34 @@ Preferences gadgetPrefs; // namespace "gadget": bright, offidx, lampch
 // ================================================================
 // พักจอ - ต้องอยู่ก่อน Button เพราะ Button::isPressed เรียกใช้
 // ================================================================
-const char* BRIGHT_NAMES[] = {"Bright", "Dim", "Night"};
 const uint16_t OFF_SECS[] = {15, 30, 60, 300, 0};
 const char* OFF_NAMES[] = {"15s", "30s", "1 min", "5 min", "Never"};
 const int OFF_COUNT = sizeof(OFF_SECS) / sizeof(OFF_SECS[0]);
 
-uint8_t brightLevel = 0; // 0 Bright, 1 Dim, 2 Night
+uint8_t brightPct = 80;  // ความสว่าง 1-100% (NVS "brightpct")
 uint8_t offIdx = 1;      // 30s
 bool screenOn = true;
 unsigned long lastActivity = 0;
 
-/// ลด contrast อย่างเดียว SSD1306 ยังสว่างมาก - ลด precharge กับ VCOMH ด้วยจะมืดลงอีกเยอะ
-/// Bright = ค่าเริ่มต้นของ Adafruit_SSD1306 (SWITCHCAPVCC), Dim/Night ตั้งเอง ยังไม่ได้ลองกับจอจริง
+/// brightPct -> ค่าในจอ: contrast ไล่ 0-255 ตลอดช่วง, ต่ำกว่า 40% ลด precharge/VCOMH ลงด้วย (ลด contrast
+/// อย่างเดียว SSD1306 ยังสว่างมาก) - 1% = ทุกค่าต่ำสุด = เพดานล่างของจอ (เท่าระดับ Night เดิม มืดกว่านี้สั่งไม่ได้
+/// ผู้ใช้ยืนยัน 2026-12-03 ว่ากลางคืนยังพอส่องทางได้ - ทางเลือก: ฟิล์มกรองแสง/ลดพื้นที่สีขาวบนจอ)
 void applyBrightness() {
   if (!displayReady) return;
-  static const uint8_t CONTRAST[3] = {0xCF, 0x20, 0x00};
-  static const uint8_t PRECHARGE[3] = {0xF1, 0x22, 0x11};
-  static const uint8_t VCOMH[3] = {0x40, 0x20, 0x00};
+  uint8_t p = brightPct < 1 ? 1 : (brightPct > 100 ? 100 : brightPct);
+  uint8_t contrast = (uint8_t)((p - 1) * 255 / 99);
+  uint8_t precharge = 0xF1, vcomh = 0x40;
+  if (p < 40) {
+    uint8_t phase2 = 1 + (p - 1) * 14 / 39; // 1..15
+    precharge = (phase2 << 4) | 0x1;
+    vcomh = p >= 20 ? 0x20 : 0x00;
+  }
   display.ssd1306_command(SSD1306_SETCONTRAST);
-  display.ssd1306_command(CONTRAST[brightLevel]);
+  display.ssd1306_command(contrast);
   display.ssd1306_command(SSD1306_SETPRECHARGE);
-  display.ssd1306_command(PRECHARGE[brightLevel]);
+  display.ssd1306_command(precharge);
   display.ssd1306_command(SSD1306_SETVCOMDETECT);
-  display.ssd1306_command(VCOMH[brightLevel]);
+  display.ssd1306_command(vcomh);
 }
 
 void ignoreHeldButtons(); // นิยามหลัง Button
@@ -281,6 +286,61 @@ bool confirmScreen(const char* title, const char* line1, const char* line2) {
 // ================================================================
 // Display settings
 // ================================================================
+/// แถบเลื่อนความสว่าง: < > ทีละ 5% (ค้าง = รัว), เห็นผลทันที, OK/BACK = เสร็จ (บันทึก)
+void runBrightnessSlider() {
+  bool dirty = true;
+  int holdDir = 0;
+  unsigned long holdAt = 0, lastRepeat = 0;
+  waitButtonsReleased();
+  while (true) {
+    int dir = (btnNext.isPressed() ? 1 : 0) - (btnPrev.isPressed() ? 1 : 0);
+    bool step = false;
+    if (dir != holdDir) {
+      holdDir = dir;
+      holdAt = lastRepeat = millis();
+      step = dir != 0;
+    } else if (dir != 0 && millis() - holdAt >= 400 && millis() - lastRepeat >= 120) {
+      lastRepeat = millis();
+      step = true;
+    }
+    if (step) {
+      int v = brightPct;
+      if (dir > 0) v = (v == 1) ? 5 : v + 5;
+      else v = v - 5;
+      if (v < 1) v = 1;
+      if (v > 100) v = 100;
+      if (v != brightPct) {
+        brightPct = v;
+        applyBrightness(); // เห็นผลทันที
+        dirty = true;
+      }
+    }
+    if (dirty && displayReady) {
+      display.clearDisplay();
+      display.setTextSize(1);
+      display.setTextColor(SSD1306_WHITE);
+      display.setCursor(0, 0);
+      display.print("Brightness");
+      display.drawFastHLine(0, 10, 128, SSD1306_WHITE);
+      display.setTextSize(2);
+      display.setCursor(brightPct == 100 ? 40 : 46, 18);
+      display.printf("%d%%", brightPct);
+      display.setTextSize(1);
+      display.drawRect(0, 38, 128, 8, SSD1306_WHITE);
+      display.fillRect(2, 40, (brightPct * 124) / 100, 4, SSD1306_WHITE);
+      display.setCursor(0, 56);
+      display.print("< >  OK/BACK: done");
+      display.display();
+      dirty = false;
+    }
+    if (btnOk.consumeJustPressed() || btnBack.consumeJustPressed()) {
+      gadgetPrefs.putUChar("brightpct", brightPct);
+      return;
+    }
+    delay(20);
+  }
+}
+
 void runDisplaySettings() {
   int cursor = 0, scrollTop = 0;
   bool dirty = true; // วาดใหม่เฉพาะตอนมีอะไรเปลี่ยน (ส่งภาพทั้งจอทาง I2C ใช้เวลา ~25ms ต่อครั้ง)
@@ -288,7 +348,7 @@ void runDisplaySettings() {
   while (true) {
     if (dirty) {
       char l0[24], l1[24];
-      snprintf(l0, sizeof(l0), "Brightness: %s", BRIGHT_NAMES[brightLevel]);
+      snprintf(l0, sizeof(l0), "Brightness: %d%%", brightPct);
       snprintf(l1, sizeof(l1), "Screen off: %s", OFF_NAMES[offIdx]);
       const char* items[] = {l0, l1, "Back"};
       drawList("Display", items, 3, cursor, scrollTop, "OK: change");
@@ -301,9 +361,8 @@ void runDisplaySettings() {
     if (btnOk.consumeJustPressed()) {
       dirty = true;
       if (cursor == 0) {
-        brightLevel = (brightLevel + 1) % 3;
-        applyBrightness(); // เห็นผลทันที
-        gadgetPrefs.putUChar("bright", brightLevel);
+        runBrightnessSlider();
+        waitButtonsReleased();
       } else if (cursor == 1) {
         offIdx = (offIdx + 1) % OFF_COUNT;
         gadgetPrefs.putUChar("offidx", offIdx);
@@ -336,8 +395,14 @@ void setup() {
   settingsPrefs.end();
 
   gadgetPrefs.begin("gadget", false);
-  brightLevel = gadgetPrefs.getUChar("bright", 0);
-  if (brightLevel > 2) brightLevel = 0;
+  if (gadgetPrefs.isKey("brightpct")) {
+    brightPct = gadgetPrefs.getUChar("brightpct", 80);
+  } else { // ค่าเก่าแบบ 3 ระดับ -> % (Bright 80, Dim 20, Night 1)
+    static const uint8_t OLD[3] = {80, 20, 1};
+    uint8_t lvl = gadgetPrefs.getUChar("bright", 0);
+    brightPct = OLD[lvl > 2 ? 0 : lvl];
+  }
+  if (brightPct < 1 || brightPct > 100) brightPct = 80;
   offIdx = gadgetPrefs.getUChar("offidx", 1);
   if (offIdx >= OFF_COUNT) offIdx = 1;
 
