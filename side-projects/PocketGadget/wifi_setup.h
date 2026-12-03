@@ -147,11 +147,22 @@ bool gadgetConnectWifi() {
 }
 
 // ---------------------------------------------------------------- พิมพ์ข้อความด้วย 4 ปุ่ม
-// < > เลื่อนตัวอักษร (ค้าง = เลื่อนรัว), OK สั้น = ใส่ตัวนั้น, OK ค้าง 1 วิ = เสร็จ
+// < > เลื่อนตัวอักษร (ค้าง = เลื่อนรัว), < + > พร้อมกัน = กระโดดกลุ่ม abc -> 123 -> ABC -> #+=
+// OK สั้น = ใส่ตัวนั้น, OK ค้าง 1 วิ = เสร็จ
 // BACK สั้น = ลบตัวสุดท้าย (ว่างแล้วกดอีก = ยกเลิก), BACK ค้าง 1 วิ = ยกเลิก
 const char TEXT_CHARS[] =
     "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ !@#$%^&*()-_=+.,?/:;'\"[]{}<>|\\~`";
 const int TEXT_CHAR_COUNT = sizeof(TEXT_CHARS) - 1;
+// จุดเริ่มแต่ละกลุ่มใน TEXT_CHARS (a=0, 0=26, A=36, ช่องว่าง/สัญลักษณ์=62)
+const int TEXT_GROUP_START[] = {0, 26, 36, 62};
+const char* TEXT_GROUP_NAME[] = {"abc", "123", "ABC", "#+="};
+const int TEXT_GROUP_COUNT = 4;
+
+int textGroupOf(int sel) {
+  int g = 0;
+  for (int i = 0; i < TEXT_GROUP_COUNT; i++) if (sel >= TEXT_GROUP_START[i]) g = i;
+  return g;
+}
 
 /// คืน true ถ้ากดเสร็จ (text = ผลลัพธ์), false = ยกเลิก
 bool runTextInput(const char* title, String& text, int maxLen) {
@@ -159,14 +170,29 @@ bool runTextInput(const char* title, String& text, int maxLen) {
   bool okDown = false, backDown = false, okLong = false, backLong = false;
   unsigned long okAt = 0, backAt = 0, holdAt = 0, lastRepeat = 0;
   int holdDir = 0;
+  bool comboDown = false;
+  bool comboLock = false; // หลังกดคู่: ไม่เลื่อนจนกว่าจะปล่อยครบทั้งสองปุ่ม (ปล่อยไม่พร้อมกันจะได้ไม่เลื่อนเกิน)
   bool dirty = true;
   waitButtonsReleased();
 
   while (true) {
     unsigned long now = millis();
-    // ---- < > เลื่อน (ค้าง 0.35 วิ เริ่มรัว, ค้างเกิน 1.5 วิ เร็วขึ้น)
-    int dir = (btnNext.isPressed() ? 1 : 0) - (btnPrev.isPressed() ? 1 : 0);
-    if (dir != holdDir) {
+    // ---- < + > พร้อมกัน = กระโดดไปต้นกลุ่มถัดไป
+    bool nextP = btnNext.isPressed(), prevP = btnPrev.isPressed();
+    bool combo = nextP && prevP;
+    if (combo && !comboDown) {
+      sel = TEXT_GROUP_START[(textGroupOf(sel) + 1) % TEXT_GROUP_COUNT];
+      holdDir = 0;
+      dirty = true;
+    }
+    comboDown = combo;
+    if (combo) comboLock = true;
+    if (comboLock && !nextP && !prevP) comboLock = false;
+    // ---- < > เลื่อน (ค้าง 0.35 วิ เริ่มรัว, ค้างเกิน 1.5 วิ เร็วขึ้น) - ไม่นับตอนกดคู่
+    int dir = comboLock ? 0 : (nextP ? 1 : 0) - (prevP ? 1 : 0);
+    if (comboLock) {
+      // กดคู่อยู่: ไม่เลื่อน รอปล่อยทั้งคู่
+    } else if (dir != holdDir) {
       holdDir = dir;
       holdAt = lastRepeat = now;
       if (dir != 0) { sel = (sel + dir + TEXT_CHAR_COUNT) % TEXT_CHAR_COUNT; dirty = true; }
@@ -234,10 +260,22 @@ bool runTextInput(const char* title, String& text, int maxLen) {
         else display.print(c);
         display.setTextColor(SSD1306_WHITE);
       }
-      display.setCursor(0, 47);
-      display.print("OK add  hold:done");
+      // กลุ่มปัจจุบัน (กด < + > พร้อมกันเพื่อเปลี่ยน)
+      int g = textGroupOf(sel);
+      for (int i = 0; i < TEXT_GROUP_COUNT; i++) {
+        int gx = 2 + i * 22;
+        if (i == g) {
+          display.fillRect(gx - 1, 46, 20, 9, SSD1306_WHITE);
+          display.setTextColor(SSD1306_BLACK);
+        }
+        display.setCursor(gx, 47);
+        display.print(TEXT_GROUP_NAME[i]);
+        display.setTextColor(SSD1306_WHITE);
+      }
+      display.setCursor(92, 47);
+      display.print("<+>");
       display.setCursor(0, 56);
-      display.print("BACK del hold:cancel");
+      display.print("OK add   BACK del");
       display.display();
       dirty = false;
     }
