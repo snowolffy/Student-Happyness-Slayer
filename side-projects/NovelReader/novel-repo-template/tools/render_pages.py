@@ -495,27 +495,17 @@ def write_index(path, book_title_img, chapters):
             f.write(struct.pack("<HHII", pages, 0, crc, size) + title_img.tobytes())
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--src", default=".")
-    ap.add_argument("--out", default="out")
-    ap.add_argument("--preview", action="store_true", help="สร้าง PNG ทุกหน้าไว้ดูใน out/preview")
-    a = ap.parse_args()
-
-    cfg = Config(a.src)
-    print(cfg.describe())
-    os.makedirs(a.out, exist_ok=True)
-    files = sorted(glob.glob(os.path.join(a.src, "chapters", "*.txt")) +
-                   glob.glob(os.path.join(a.src, "chapters", "*.md")))
-    if not files:
-        sys.exit("ไม่เจอไฟล์ใน chapters/ (*.md หรือ *.txt)")
-
-    book_title = "นิยาย"
-    book_file = os.path.join(a.src, "book.txt")
+def render_book(src, out, cfg, preview):
+    """1 เรื่อง: src/chapters/*.md|*.txt (+ src/book.txt) -> out/index.bin + out/chNNN.bin - คืนแถบชื่อเรื่อง"""
+    files = sorted(glob.glob(os.path.join(src, "chapters", "*.txt")) +
+                   glob.glob(os.path.join(src, "chapters", "*.md")))
+    book_title = os.path.basename(os.path.abspath(src)) or "นิยาย"
+    book_file = os.path.join(src, "book.txt")
     if os.path.exists(book_file):
         with open(book_file, encoding="utf-8-sig") as f:
             book_title = f.readline().strip() or book_title
-
+    os.makedirs(out, exist_ok=True)
+    print(f"== {book_title} ({len(files)} ตอน) -> {out}/")
     chapters = []
     for n, path in enumerate(files, 1):
         with open(path, encoding="utf-8-sig") as f:
@@ -530,21 +520,46 @@ def main():
         if not pages:
             pages = [Image.new("1", (W, H), 0)]
         data = pack_chapter(pages)
-        with open(os.path.join(a.out, f"ch{n:03d}.bin"), "wb") as f:
+        with open(os.path.join(out, f"ch{n:03d}.bin"), "wb") as f:
             f.write(data)
         crc = binascii.crc32(data) & 0xFFFFFFFF
         chapters.append((len(pages), crc, len(data), render_strip(title, cfg)))
-        print(f"ch{n:03d}: {title.strip()} - {len(pages)} หน้า, {len(data) // 1024}KB")
-        if a.preview:
-            pdir = os.path.join(a.out, "preview")
+        print(f"  ch{n:03d}: {title.strip()} - {len(pages)} หน้า, {len(data) // 1024}KB")
+        if preview:
+            pdir = os.path.join(out, "preview")
             os.makedirs(pdir, exist_ok=True)
             for i, p in enumerate(pages, 1):
                 p.convert("L").resize((W * 3, H * 3), Image.NEAREST).save(os.path.join(pdir, f"ch{n:03d}_p{i:03d}.png"))
+    strip = render_strip(book_title, cfg)
+    write_index(os.path.join(out, "index.bin"), strip, chapters)
+    return strip
 
-    write_index(os.path.join(a.out, "index.bin"), render_strip(book_title, cfg), chapters)
-    total = sum(c[0] for c in chapters)
-    size = sum(c[2] for c in chapters)
-    print(f"รวม {len(chapters)} ตอน {total} หน้า ({size // 1024} KB) -> {a.out}/")
+
+def main():
+    """หลายเรื่อง: เรื่องที่ 1 = chapters/ + book.txt ที่ root (ถ้ามี), ต่อด้วย books/<โฟลเดอร์>/ เรียงตามชื่อ
+    เอาต์พุต: out/library.bin ("NLB1" | u16 จำนวนเรื่อง | u16 0 | ชื่อเรื่อง 128x16 x จำนวนเรื่อง)
+             out/b01/, out/b02/, ... (index.bin + chNNN.bin ของแต่ละเรื่อง)"""
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--src", default=".")
+    ap.add_argument("--out", default="out")
+    ap.add_argument("--preview", action="store_true", help="สร้าง PNG ทุกหน้าไว้ดูใน out/bNN/preview")
+    a = ap.parse_args()
+
+    cfg = Config(a.src)
+    print(cfg.describe())
+    sources = []
+    if glob.glob(os.path.join(a.src, "chapters", "*.md")) + glob.glob(os.path.join(a.src, "chapters", "*.txt")):
+        sources.append(a.src)
+    for d in sorted(glob.glob(os.path.join(a.src, "books", "*"))):
+        if os.path.isdir(os.path.join(d, "chapters")):
+            sources.append(d)
+    if not sources:
+        sys.exit("ไม่เจอนิยาย: ต้องมี chapters/*.md หรือ books/<เรื่อง>/chapters/*.md")
+    os.makedirs(a.out, exist_ok=True)
+    strips = [render_book(src, os.path.join(a.out, f"b{i:02d}"), cfg, a.preview) for i, src in enumerate(sources, 1)]
+    with open(os.path.join(a.out, "library.bin"), "wb") as f:
+        f.write(b"NLB1" + struct.pack("<HH", len(strips), 0) + b"".join(s.tobytes() for s in strips))
+    print(f"รวม {len(strips)} เรื่อง -> {a.out}/library.bin")
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <LittleFS.h>
+#include <vector>
 #include <time.h>
 #include "github_ca.h"
 
@@ -60,6 +61,13 @@ const int NOVEL_HEADER_BYTES = 8 + NOVEL_STRIP_BYTES;
 const int NOVEL_AHEAD = 2;          // Sync เก็บตอนที่อ่านอยู่ + อีกกี่ตอนถัดไป
 const size_t NOVEL_FS_MARGIN = 24 * 1024; // เผื่อที่ว่าง LittleFS (metadata/ไฟล์ index)
 const char* NOVEL_DIR = "/novel";
+int novelBook = 1; // เรื่องที่เปิดอยู่ (1-based): บอร์ด /novel/bNN/, branch pages bNN/ (หลายเรื่อง 2026-12-05)
+
+String novelBookDir() {
+  char b[20];
+  snprintf(b, sizeof(b), "%s/b%02d", NOVEL_DIR, novelBook);
+  return String(b);
+}
 
 bool novelFsReady = false;
 uint8_t* novelIndex = nullptr; // index.bin ทั้งไฟล์ใน RAM (100 ตอน ~27KB)
@@ -78,13 +86,14 @@ const uint8_t* novelTitle(int ch) { return novelEntry(ch) + 12; }
 const uint8_t* novelBookTitle() { return novelIndex + 8; }
 
 String novelChapterPath(int ch) {
-  char buf[24];
-  snprintf(buf, sizeof(buf), "%s/ch%03d.bin", NOVEL_DIR, ch + 1);
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%s/ch%03d.bin", novelBookDir().c_str(), ch + 1);
   return String(buf);
 }
 
+/// คีย์ NVS แยกตามเรื่อง เช่น b1p3 = ที่คั่นตอน 4 เรื่องที่ 1, b1L0/b1G0 = ตอน/หน้าที่อ่านล่าสุด
 String novelKey(char prefix, int ch) {
-  return String(prefix) + String(ch);
+  return String("b") + String(novelBook) + String(prefix) + String(ch);
 }
 
 /// ตอนนี้อยู่ในเครื่องและตรงกับ index ปัจจุบันไหม (crc ที่บันทึกตอนโหลด + ขนาดไฟล์)
@@ -122,7 +131,7 @@ uint8_t* novelReadFile(const char* path, size_t& len) {
 bool novelLoadIndex() {
   if (novelIndex) { free(novelIndex); novelIndex = nullptr; }
   novelChapterCount = 0;
-  String path = String(NOVEL_DIR) + "/index.bin";
+  String path = novelBookDir() + "/index.bin";
   size_t len = 0;
   uint8_t* data = novelReadFile(path.c_str(), len);
   int count = 0;
@@ -234,6 +243,28 @@ int novelFetch(const char* name, const char* dest) {
 /// ไม่ลบ keepCh..keepCh+NOVEL_AHEAD
 bool novelEnsureSpace(size_t need, int keepCh) {
   while (LittleFS.totalBytes() - LittleFS.usedBytes() < need + NOVEL_FS_MARGIN) {
+    // 1) ตอนของเรื่องอื่นโดนลบก่อน (ไล่จากรายชื่อไฟล์ในโฟลเดอร์ ไม่เดาชื่อ)
+    bool freed = false;
+    for (int b = 1; b <= 30 && !freed; b++) {
+      if (b == novelBook) continue;
+      char dir[20];
+      snprintf(dir, sizeof(dir), "%s/b%02d", NOVEL_DIR, b);
+      File d = LittleFS.open(dir);
+      if (!d || !d.isDirectory()) continue;
+      for (File f = d.openNextFile(); f; f = d.openNextFile()) {
+        String n = f.name();
+        f.close();
+        if (!n.startsWith("ch")) continue;
+        LittleFS.remove(String(dir) + "/" + n);
+        novelPrefs.remove((String("b") + b + "c" + (n.substring(2, 5).toInt() - 1)).c_str());
+        Serial.printf("[Reader] ที่เต็ม - ลบเรื่อง %d %s\n", b, n.c_str());
+        freed = true;
+        break;
+      }
+      d.close();
+    }
+    if (freed) continue;
+    // 2) เรื่องนี้: ตอนที่ไกลจากตอนที่อ่านที่สุด
     int victim = -1, worst = -1;
     for (int ch = 0; ch < novelChapterCount + 50; ch++) {
       if (ch >= keepCh && ch <= keepCh + NOVEL_AHEAD) continue;
@@ -258,8 +289,8 @@ bool novelDownloadChapter(int ch, int keepCh) {
   char line2[24];
   snprintf(line2, sizeof(line2), "chapter %d (%uKB)", ch + 1, (unsigned)(novelSize(ch) / 1024));
   showDisplayMessage("Downloading", line2);
-  char name[16];
-  snprintf(name, sizeof(name), "ch%03d.bin", ch + 1);
+  char name[24];
+  snprintf(name, sizeof(name), "b%02d/ch%03d.bin", novelBook, ch + 1);
   String tmp = String(NOVEL_DIR) + "/tmp.bin";
   int code = novelFetch(name, tmp.c_str());
   File f = LittleFS.open(tmp, "r");
@@ -301,8 +332,11 @@ void runNovelSync() {
   if (!novelGoOnline()) return;
 
   showDisplayMessage("Sync", "index...");
-  String newIndexPath = String(NOVEL_DIR) + "/index.new";
-  int code = novelFetch("index.bin", newIndexPath.c_str());
+  novelFetch("library.bin", "/novel/library.bin"); // รายชื่อเรื่อง (ไม่สำเร็จไม่เป็นไร)
+  LittleFS.mkdir(novelBookDir());
+  String newIndexPath = novelBookDir() + "/index.new";
+  String remoteIndex = String("b") + (novelBook < 10 ? "0" : "") + String(novelBook) + "/index.bin";
+  int code = novelFetch(remoteIndex.c_str(), newIndexPath.c_str());
   size_t newLen = 0;
   uint8_t* newIndex = (code == 200) ? novelReadFile(newIndexPath.c_str(), newLen) : nullptr;
   int newCount = 0;
@@ -319,7 +353,7 @@ void runNovelSync() {
   }
   // สลับเป็น index ใหม่ แล้วลบตอนที่เก็บไว้แต่ crc ไม่ตรง (repo แก้แล้ว) / ตอนที่ถูกลบออกจาก repo
   free(newIndex);
-  String indexPath = String(NOVEL_DIR) + "/index.bin";
+  String indexPath = novelBookDir() + "/index.bin";
   LittleFS.remove(indexPath);
   LittleFS.rename(newIndexPath, indexPath);
   novelLoadIndex();
@@ -332,7 +366,7 @@ void runNovelSync() {
     }
   }
 
-  int from = novelPrefs.getUShort("lastCh", 0);
+  int from = novelPrefs.getUShort(novelKey('L', 0).c_str(), 0);
   if (from >= novelChapterCount) from = 0;
   int got = 0, failed = 0;
   for (int ch = from; ch < novelChapterCount && ch <= from + NOVEL_AHEAD; ch++) {
@@ -378,8 +412,8 @@ bool novelLoadPage(int ch, int page) {
 
 void novelSaveBookmark(int ch, int page) {
   novelPrefs.putUShort(novelKey('p', ch).c_str(), page);
-  novelPrefs.putUShort("lastCh", ch);
-  novelPrefs.putUShort("lastPg", page);
+  novelPrefs.putUShort(novelKey('L', 0).c_str(), ch);
+  novelPrefs.putUShort(novelKey('G', 0).c_str(), page);
 }
 
 int novelBookmark(int ch) {
@@ -491,15 +525,10 @@ void runNovelRead(int ch, int page) {
   }
 }
 
-/// หน้าแรกของ Reader: ชื่อเรื่อง + [Continue, Sync, ตอน 1..N] (3 แถวต่อจอ)
+/// หน้าของ 1 เรื่อง: ชื่อเรื่อง + [Continue, Sync, ตอน 1..N] (3 แถวต่อจอ)
 /// ตอนที่เก็บไว้ในเครื่องแล้ว (อ่านได้ไม่ต้องใช้เน็ต) มีจุดเล็กมุมขวา
-void runReader() {
-  if (!novelFsReady) {
-    novelFsReady = LittleFS.begin(true); // ครั้งแรกจะ format เอง (~ไม่กี่วินาที)
-    if (novelFsReady) LittleFS.mkdir(NOVEL_DIR);
-  }
-  novelPrefs.begin("novel", false);
-  if (novelFsReady && !novelIndex) novelLoadIndex();
+void runNovelBook() {
+  if (novelFsReady) novelLoadIndex();
 
   int cursor = 0, scrollTop = 0;
   const int ROWS = 3;
@@ -541,8 +570,8 @@ void runReader() {
         display.setCursor(2, y + 4);
         if (i == 0) {
           if (novelChapterCount) {
-            display.printf("Continue  Ch%d p%d", novelPrefs.getUShort("lastCh", 0) + 1,
-                           novelPrefs.getUShort("lastPg", 0) + 1);
+            display.printf("Continue  Ch%d p%d", novelPrefs.getUShort(novelKey('L', 0).c_str(), 0) + 1,
+                           novelPrefs.getUShort(novelKey('G', 0).c_str(), 0) + 1);
           } else {
             display.print("(no novel yet)");
           }
@@ -557,21 +586,114 @@ void runReader() {
 
     if (btnNext.consumeJustPressed()) { cursor = (cursor + 1) % itemCount; dirty = true; }
     if (btnPrev.consumeJustPressed()) { cursor = (cursor - 1 + itemCount) % itemCount; dirty = true; }
-    if (btnBack.consumeJustPressed()) {
-      novelPrefs.end();
-      return;
-    }
+    if (btnBack.consumeJustPressed()) return;
     if (btnOk.consumeJustPressed()) {
       if (cursor == 0) {
         if (novelChapterCount) {
-          int ch = novelPrefs.getUShort("lastCh", 0);
-          runNovelRead(ch < novelChapterCount ? ch : 0, novelPrefs.getUShort("lastPg", 0));
+          int ch = novelPrefs.getUShort(novelKey('L', 0).c_str(), 0);
+          runNovelRead(ch < novelChapterCount ? ch : 0, novelPrefs.getUShort(novelKey('G', 0).c_str(), 0));
         }
       } else if (cursor == 1) {
         runNovelSync();
       } else {
         int ch = cursor - 2;
         runNovelRead(ch, novelBookmark(ch));
+      }
+      waitButtonsReleased();
+      dirty = true;
+    }
+    delay(30);
+  }
+}
+
+// ---------------------------------------------------------------- หลายเรื่อง
+uint8_t* novelLib = nullptr; // library.bin: "NLB1" | u16 เรื่อง | u16 0 | ชื่อเรื่อง 128x16 x เรื่อง
+int novelBookCount = 0;
+
+bool novelLoadLibrary() {
+  if (novelLib) { free(novelLib); novelLib = nullptr; }
+  novelBookCount = 0;
+  size_t len = 0;
+  uint8_t* d = novelReadFile("/novel/library.bin", len);
+  if (!d || len < 8 || memcmp(d, "NLB1", 4) != 0 || len != (size_t)(8 + novelU16(d + 4) * NOVEL_STRIP_BYTES)) {
+    if (d) free(d);
+    return false;
+  }
+  novelLib = d;
+  novelBookCount = novelU16(d + 4);
+  return true;
+}
+
+/// Reader: รายชื่อเรื่อง [Sync, เรื่อง 1..N] - มีเรื่องเดียวเข้าเรื่องนั้นเลย
+void runReader() {
+  if (!novelFsReady) {
+    novelFsReady = LittleFS.begin(true); // ครั้งแรกจะ format เอง (~ไม่กี่วินาที)
+    if (novelFsReady) {
+      LittleFS.mkdir(NOVEL_DIR);
+      // ย้ายจากรุ่นเรื่องเดียว: ไฟล์เก่าอยู่ตรง /novel/ - ลบทิ้ง (Sync ใหม่จะโหลดเข้า /novel/b01/)
+      File d = LittleFS.open(NOVEL_DIR);
+      std::vector<String> old;
+      for (File f = d.openNextFile(); f; f = d.openNextFile()) {
+        String n = f.name();
+        if (!f.isDirectory() && n != "library.bin") old.push_back(String(NOVEL_DIR) + "/" + n);
+        f.close();
+      }
+      d.close();
+      for (auto& o : old) LittleFS.remove(o);
+    }
+  }
+  novelPrefs.begin("novel", false);
+  novelLoadLibrary();
+  if (novelBookCount == 1) {
+    novelBook = 1;
+    runNovelBook();
+    novelPrefs.end();
+    return;
+  }
+
+  int cursor = 0, scrollTop = 0;
+  const int ROWS = 4;
+  bool dirty = true;
+  waitButtonsReleased();
+  while (true) {
+    int itemCount = 1 + novelBookCount;
+    if (cursor >= itemCount) cursor = itemCount - 1;
+    if (cursor < scrollTop) scrollTop = cursor;
+    if (cursor >= scrollTop + ROWS) scrollTop = cursor - ROWS + 1;
+    if (dirty && displayReady) {
+      display.clearDisplay();
+      for (int r = 0; r < ROWS; r++) {
+        int i = scrollTop + r;
+        if (i >= itemCount) break;
+        int y = r * 16;
+        bool hl = (i == cursor);
+        if (i >= 1) {
+          novelDrawStrip(y, novelLib + 8 + (i - 1) * NOVEL_STRIP_BYTES, hl);
+          continue;
+        }
+        if (hl) display.fillRect(0, y, 128, 16, SSD1306_WHITE);
+        display.setTextColor(hl ? SSD1306_BLACK : SSD1306_WHITE);
+        display.setCursor(2, y + 4);
+        display.print(novelBookCount ? "Sync book list" : "Sync (first time)");
+        display.setTextColor(SSD1306_WHITE);
+      }
+      display.display();
+      dirty = false;
+    }
+    if (btnNext.consumeJustPressed()) { cursor = (cursor + 1) % itemCount; dirty = true; }
+    if (btnPrev.consumeJustPressed()) { cursor = (cursor - 1 + itemCount) % itemCount; dirty = true; }
+    if (btnBack.consumeJustPressed()) {
+      novelPrefs.end();
+      return;
+    }
+    if (btnOk.consumeJustPressed()) {
+      if (cursor == 0) {
+        novelBook = 1; // Sync ครั้งแรก = เรื่องที่ 1 + รายชื่อเรื่อง
+        runNovelSync();
+        novelLoadLibrary();
+      } else {
+        novelBook = cursor;
+        runNovelBook();
       }
       waitButtonsReleased();
       dirty = true;
